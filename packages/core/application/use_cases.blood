@@ -1,0 +1,78 @@
+/// Application use cases orchestrating pure domain rules and hexagonal ports.
+namespace bloodline.core.application
+
+/// Resolves `{{var_name}}` placeholders using `env`, validates the resulting request,
+/// and dispatches it through the `HttpClient` port.
+pub fn send_request(
+    request: bloodline.core.domain.Request,
+    env: bloodline.core.domain.Environment,
+) -> bloodline.core.domain.HttpResponse
+    needs { HttpClient }
+    fails {
+        bloodline.core.domain.InterpolationError,
+        bloodline.core.domain.ValidationError,
+        HttpError,
+    }
+{
+    bloodline.core.domain.validate_environment(env)?
+    let resolved = bloodline.core.domain.interpolate_request(request, env)?
+    bloodline.core.domain.validate_request(resolved)?
+    HttpClient.execute(resolved)?
+}
+
+/// Builds a validated `ResponseSnapshot` using `Clock` and `IdGenerator`, persists it
+/// through `CollectionStore`, and returns the saved snapshot.
+pub fn save_snapshot(
+    collection_id: str,
+    folder_id: str,
+    request_id: str,
+    snapshot_name: str,
+    response: bloodline.core.domain.HttpResponse,
+) -> bloodline.core.domain.ResponseSnapshot
+    needs { Clock, IdGenerator, CollectionStore }
+    fails { bloodline.core.domain.ValidationError, StorageError }
+{
+    bloodline.core.domain.validate_identifier("collection_id", collection_id)?
+    bloodline.core.domain.validate_identifier("folder_id", folder_id)?
+    bloodline.core.domain.validate_identifier("request_id", request_id)?
+    let timestamp = Clock.now_iso_utc()
+    let snapshot_id = IdGenerator.next_snapshot_id(request_id, timestamp)
+    let snapshot = bloodline.core.domain.ResponseSnapshot.from_http_response(
+        snapshot_id,
+        request_id,
+        snapshot_name,
+        response,
+        timestamp,
+    )
+    bloodline.core.domain.validate_snapshot(snapshot)?
+    CollectionStore.save_snapshot(collection_id, folder_id, snapshot)?
+    snapshot
+}
+
+/// Loads and validates a named environment from `CollectionStore` to activate it.
+pub fn switch_environment(
+    collection_id: str,
+    env_id: str,
+) -> bloodline.core.domain.Environment
+    needs { CollectionStore }
+    fails { bloodline.core.domain.ValidationError, StorageError }
+{
+    bloodline.core.domain.validate_identifier("collection_id", collection_id)?
+    bloodline.core.domain.validate_identifier("env_id", env_id)?
+    let env = CollectionStore.load_environment(collection_id, env_id)?
+    bloodline.core.domain.validate_environment(env)?
+    env
+}
+
+/// Loads and validates a `Collection` from `CollectionStore`.
+pub fn load_collection(
+    collection_id: str,
+) -> bloodline.core.domain.Collection
+    needs { CollectionStore }
+    fails { bloodline.core.domain.ValidationError, StorageError }
+{
+    bloodline.core.domain.validate_identifier("collection_id", collection_id)?
+    let collection = CollectionStore.load_collection(collection_id)?
+    bloodline.core.domain.validate_collection(collection)?
+    collection
+}

@@ -1,0 +1,101 @@
+/// Core domain entities matching `schemas/*.schema.json`.
+namespace bloodline.core.domain
+
+/// Ordered folder entry inside a `Collection` (`collection.schema.json`).
+@derive(std.Eq, std.Show)
+pub struct Folder {
+    pub id: str,
+    pub name: str,
+    pub description: str = "",
+    pub requests: Vec<str>,
+}
+
+/// Top-level Bloodline collection metadata (`bloodline.json`).
+@derive(std.Eq, std.Show)
+pub struct Collection {
+    pub id: str,
+    pub name: str,
+    pub version: str,
+    pub description: str = "",
+    pub folders: Vec<Folder>,
+}
+
+/// Named variable environment (`environments/<env>.json`).
+pub struct Environment {
+    pub id: str,
+    pub name: str,
+    pub variables: Map<str, str>,
+}
+
+/// Creates an empty environment with no variables.
+pub fn Environment.new(id: str, name: str) -> Environment {
+    Environment {
+        id: id.clone(),
+        name: name.clone(),
+        variables: Map.new(),
+    }
+}
+
+priv fn string_maps_equal(a: Map<str, str>, b: Map<str, str>) -> bool {
+    if a.len() != b.len() { return false }
+    let keys = a.keys_view()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let .Some(av) = a.lookup_str(key) else { return false }
+        let .Some(bv) = b.lookup_str(key) else { return false }
+        if av != bv { return false }
+    }
+    true
+}
+
+impl std.Eq for Environment {
+    fn eq(a: Environment, b: Environment) -> bool {
+        a.id == b.id && a.name == b.name && string_maps_equal(a.variables, b.variables)
+    }
+}
+
+/// Serializable HTTP request definition (`requests/<folder>/<request>.json`).
+@derive(std.Eq, std.Show)
+pub struct Request {
+    pub id: str,
+    pub name: str,
+    pub method: HttpMethod,
+    pub url: str,
+    pub headers: Vec<Header>,
+    pub body: RequestBody,
+}
+
+/// Persisted HTTP response snapshot (`responses/<folder>/<request>_<timestamp>.json`).
+@derive(std.Eq, std.Show)
+pub struct ResponseSnapshot {
+    pub id: str,
+    pub request_id: str,
+    pub name: str,
+    pub status_code: u64,
+    pub status_text: str,
+    pub duration_ms: u64,
+    pub headers: Vec<Header>,
+    pub body: str,
+    pub timestamp: str,
+}
+
+/// Constructs a `ResponseSnapshot` from an executed `HttpResponse`.
+pub fn ResponseSnapshot.from_http_response(
+    id: str,
+    request_id: str,
+    name: str,
+    response: HttpResponse,
+    timestamp: str,
+) -> ResponseSnapshot {
+    ResponseSnapshot {
+        id: id.clone(),
+        request_id: request_id.clone(),
+        name: name.clone(),
+        status_code: response.status_code,
+        status_text: response.status_text.clone(),
+        duration_ms: response.duration_ms,
+        headers: response.headers.clone(),
+        body: response.body.clone(),
+        timestamp: timestamp.clone(),
+    }
+}

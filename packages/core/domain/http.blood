@@ -1,0 +1,95 @@
+/// HTTP value objects (methods, headers, body modes, and raw HTTP responses).
+namespace bloodline.core.domain
+
+pub const METHOD_GET: str = "GET"
+pub const METHOD_POST: str = "POST"
+pub const METHOD_PUT: str = "PUT"
+pub const METHOD_DELETE: str = "DELETE"
+pub const METHOD_PATCH: str = "PATCH"
+
+pub const BODY_MODE_NONE: str = "none"
+pub const BODY_MODE_JSON: str = "json"
+pub const BODY_MODE_RAW: str = "raw"
+
+pub const MIN_HTTP_STATUS: u64 = 100
+pub const MAX_HTTP_STATUS: u64 = 599
+
+/// HTTP methods supported in Bloodline MVP v0.1.
+@derive(Copy, std.Eq, std.Show)
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Delete,
+    Patch,
+}
+
+/// Parses an uppercase HTTP method name into a typed `HttpMethod`.
+pub fn HttpMethod.parse(raw: str) -> HttpMethod fails { InvalidMethodError } {
+    match raw {
+        "GET" => .Get,
+        "POST" => .Post,
+        "PUT" => .Put,
+        "DELETE" => .Delete,
+        "PATCH" => .Patch,
+        _ => fail InvalidMethodError { raw: raw.clone() },
+    }
+}
+
+/// Returns the canonical uppercase wire string for `method`.
+pub fn HttpMethod.as_str(method: HttpMethod) -> str {
+    match method {
+        .Get => METHOD_GET,
+        .Post => METHOD_POST,
+        .Put => METHOD_PUT,
+        .Delete => METHOD_DELETE,
+        .Patch => METHOD_PATCH,
+    }
+}
+
+/// Request body editor and serialization mode.
+@derive(Copy, std.Eq, std.Show)
+pub enum BodyMode {
+    None,
+    Json,
+    Raw,
+}
+
+/// Returns the canonical schema string for `mode`.
+pub fn BodyMode.as_str(mode: BodyMode) -> str {
+    match mode {
+        .None => BODY_MODE_NONE,
+        .Json => BODY_MODE_JSON,
+        .Raw => BODY_MODE_RAW,
+    }
+}
+
+/// Single HTTP header entry (used for both requests and responses).
+@derive(std.Eq, std.Show)
+pub struct Header {
+    pub name: str,
+    pub value: str,
+    pub enabled: bool = true,
+}
+
+/// Serializable HTTP request body matching `request.schema.json`.
+@derive(std.Eq, std.Show)
+pub struct RequestBody {
+    pub mode: BodyMode,
+    pub content: str,
+}
+
+/// Empty body helper (`mode: .None`, `content: ""`).
+pub fn RequestBody.empty() -> RequestBody {
+    RequestBody { mode: .None, content: "" }
+}
+
+/// Raw HTTP response returned by an `HttpClient` adapter before snapshot persistence.
+@derive(std.Eq, std.Show)
+pub struct HttpResponse {
+    pub status_code: u64,
+    pub status_text: str,
+    pub duration_ms: u64,
+    pub headers: Vec<Header>,
+    pub body: str,
+}

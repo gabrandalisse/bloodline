@@ -1,0 +1,168 @@
+/// Unit tests for domain HTTP method parsing and schema validation rules.
+namespace bloodline.core.tests
+
+priv fn make_valid_request() -> bloodline.core.domain.Request {
+    bloodline.core.domain.Request {
+        id: "health",
+        name: "Health Check",
+        method: .Get,
+        url: "{{base_url}}/health",
+        headers: [
+            bloodline.core.domain.Header {
+                name: "Accept",
+                value: "application/json",
+                enabled: true,
+            },
+        ],
+        body: bloodline.core.domain.RequestBody.empty(),
+    }
+}
+
+priv fn make_valid_snapshot() -> bloodline.core.domain.ResponseSnapshot {
+    bloodline.core.domain.ResponseSnapshot {
+        id: "health_2026-12-29T12-00-00Z",
+        request_id: "health",
+        name: "Health Check - 200 OK",
+        status_code: 200,
+        status_text: "OK",
+        duration_ms: 42,
+        headers: [
+            bloodline.core.domain.Header {
+                name: "content-type",
+                value: "application/json",
+                enabled: true,
+            },
+        ],
+        body: "{\"status\":\"ok\"}",
+        timestamp: "2026-12-29T12:00:00Z",
+    }
+}
+
+test "HttpMethod parses and formats all supported v0.1 methods" {
+    assert bloodline.core.domain.HttpMethod.parse("GET")? == .Get
+    assert bloodline.core.domain.HttpMethod.parse("POST")? == .Post
+    assert bloodline.core.domain.HttpMethod.parse("PUT")? == .Put
+    assert bloodline.core.domain.HttpMethod.parse("DELETE")? == .Delete
+    assert bloodline.core.domain.HttpMethod.parse("PATCH")? == .Patch
+
+    assert bloodline.core.domain.HttpMethod.as_str(.Get) == "GET"
+    assert bloodline.core.domain.HttpMethod.as_str(.Post) == "POST"
+    assert bloodline.core.domain.HttpMethod.as_str(.Put) == "PUT"
+    assert bloodline.core.domain.HttpMethod.as_str(.Delete) == "DELETE"
+    assert bloodline.core.domain.HttpMethod.as_str(.Patch) == "PATCH"
+}
+
+test "HttpMethod rejects lowercase, empty, and unsupported methods" {
+    let lower = try bloodline.core.domain.HttpMethod.parse("get")
+    let trace = try bloodline.core.domain.HttpMethod.parse("TRACE")
+    let empty = try bloodline.core.domain.HttpMethod.parse("")
+
+    assert lower is .Err(bloodline.core.domain.InvalidMethodError { raw }) && raw == "get"
+    assert trace is .Err(bloodline.core.domain.InvalidMethodError { raw }) && raw == "TRACE"
+    assert empty is .Err(bloodline.core.domain.InvalidMethodError { raw }) && raw == ""
+}
+
+test "validate_request accepts valid request and rejects invalid fields" {
+    bloodline.core.domain.validate_request(make_valid_request())?
+
+    let empty_id = bloodline.core.domain.Request { id: "", ..make_valid_request() }
+    assert (try bloodline.core.domain.validate_request(empty_id)) is .Err(.EmptyField { field }) && field == "id"
+
+    let bad_id = bloodline.core.domain.Request { id: "Bad Id", ..make_valid_request() }
+    assert (try bloodline.core.domain.validate_request(bad_id)) is .Err(.InvalidIdentifier { field, value })
+        && field == "id"
+        && value == "Bad Id"
+
+    let empty_name = bloodline.core.domain.Request { name: "   ", ..make_valid_request() }
+    assert (try bloodline.core.domain.validate_request(empty_name)) is .Err(.EmptyField { field }) && field == "name"
+
+    let empty_url = bloodline.core.domain.Request { url: "", ..make_valid_request() }
+    assert (try bloodline.core.domain.validate_request(empty_url)) is .Err(.EmptyField { field }) && field == "url"
+
+    let bad_header = bloodline.core.domain.Request {
+        headers: [
+            bloodline.core.domain.Header { name: "   ", value: "v", enabled: true },
+        ],
+        ..make_valid_request()
+    }
+    assert (try bloodline.core.domain.validate_request(bad_header)) is .Err(.EmptyHeaderName { index }) && index == 0
+
+    let unexpected_body = bloodline.core.domain.Request {
+        body: bloodline.core.domain.RequestBody { mode: .None, content: "{}" },
+        ..make_valid_request()
+    }
+    assert (try bloodline.core.domain.validate_request(unexpected_body)) is .Err(.BodyContentNotAllowed)
+}
+
+test "validate_collection and validate_folder reject bad semver and duplicates" {
+    let auth = bloodline.core.domain.Folder {
+        id: "auth",
+        name: "Auth",
+        description: "Auth endpoints",
+        requests: ["health", "login"],
+    }
+    let valid_col = bloodline.core.domain.Collection {
+        id: "demo-api",
+        name: "Demo API",
+        version: "0.1.0",
+        description: "Sample collection",
+        folders: [auth],
+    }
+    bloodline.core.domain.validate_collection(valid_col)?
+
+    let bad_ver = bloodline.core.domain.Collection { version: "0.1", ..valid_col }
+    assert (try bloodline.core.domain.validate_collection(bad_ver)) is .Err(.InvalidSemver { value }) && value == "0.1"
+
+    let dup_req_folder = bloodline.core.domain.Folder {
+        id: "auth",
+        name: "Auth",
+        requests: ["health", "health"],
+    }
+    assert (try bloodline.core.domain.validate_folder(dup_req_folder)) is .Err(.DuplicateItem { field, value })
+        && field == "folder.requests"
+        && value == "health"
+
+    let dup_folders = bloodline.core.domain.Collection {
+        id: "demo-api",
+        name: "Demo API",
+        version: "0.1.0",
+        folders: [
+            bloodline.core.domain.Folder { id: "auth", name: "Auth", requests: ["health"] },
+            bloodline.core.domain.Folder { id: "auth", name: "Auth Duplicate", requests: ["login"] },
+        ],
+    }
+    assert (try bloodline.core.domain.validate_collection(dup_folders)) is .Err(.DuplicateItem { field, value })
+        && field == "folders"
+        && value == "auth"
+}
+
+test "validate_environment accepts valid variable keys and rejects invalid ones" {
+    let valid = bloodline.core.domain.Environment.new("local", "Local")
+    valid.variables.insert("base_url", "http://localhost:8080")
+    valid.variables.insert("_internal_2", "ok")
+    bloodline.core.domain.validate_environment(valid)?
+
+    let starts_digit = bloodline.core.domain.Environment.new("bad-digit", "Bad")
+    starts_digit.variables.insert("123bad", "x")
+    assert (try bloodline.core.domain.validate_environment(starts_digit)) is .Err(.InvalidVariableName { name })
+        && name == "123bad"
+
+    let has_hyphen = bloodline.core.domain.Environment.new("bad-hyphen", "Bad")
+    has_hyphen.variables.insert("bad-key", "x")
+    assert (try bloodline.core.domain.validate_environment(has_hyphen)) is .Err(.InvalidVariableName { name })
+        && name == "bad-key"
+}
+
+test "validate_snapshot checks status code range and required timestamp" {
+    let snap = make_valid_snapshot()
+    bloodline.core.domain.validate_snapshot(snap)?
+
+    let too_low = bloodline.core.domain.ResponseSnapshot { status_code: 99, ..make_valid_snapshot() }
+    assert (try bloodline.core.domain.validate_snapshot(too_low)) is .Err(.InvalidStatusCode { code }) && code == 99
+
+    let too_high = bloodline.core.domain.ResponseSnapshot { status_code: 600, ..make_valid_snapshot() }
+    assert (try bloodline.core.domain.validate_snapshot(too_high)) is .Err(.InvalidStatusCode { code }) && code == 600
+
+    let no_ts = bloodline.core.domain.ResponseSnapshot { timestamp: "  ", ..make_valid_snapshot() }
+    assert (try bloodline.core.domain.validate_snapshot(no_ts)) is .Err(.EmptyField { field }) && field == "timestamp"
+}

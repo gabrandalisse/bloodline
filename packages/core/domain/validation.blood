@@ -1,0 +1,152 @@
+/// Pure domain validation helpers matching `schemas/*.schema.json`.
+namespace bloodline.core.domain
+
+priv fn is_ascii_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
+
+priv fn is_ascii_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+
+priv fn is_ascii_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_slug_start(b: u8) -> bool { is_ascii_lower(b) || is_ascii_digit(b) }
+
+priv fn is_slug_char(b: u8) -> bool { is_slug_start(b) || b == '-' || b == '_' }
+
+priv fn is_var_start(b: u8) -> bool { is_ascii_lower(b) || is_ascii_upper(b) || b == '_' }
+
+priv fn is_var_char(b: u8) -> bool { is_var_start(b) || is_ascii_digit(b) }
+
+/// Validates a non-empty string field (rejects empty or whitespace-only text).
+pub fn require_non_empty(field: str, value: str) fails { ValidationError } {
+    if value.trim().is_empty() {
+        fail ValidationError.EmptyField { field: field.clone() }
+    }
+}
+
+/// Validates a slug identifier matching `^[a-z0-9][a-z0-9-_]*$`.
+pub fn validate_identifier(field: str, value: str) fails { ValidationError } {
+    let n = value.len()
+    if n == 0 {
+        fail ValidationError.EmptyField { field: field.clone() }
+    }
+    if !is_slug_start(value.byte(0)) {
+        fail ValidationError.InvalidIdentifier { field: field.clone(), value: value.clone() }
+    }
+    for i in 1..n {
+        if !is_slug_char(value.byte(i)) {
+            fail ValidationError.InvalidIdentifier { field: field.clone(), value: value.clone() }
+        }
+    }
+}
+
+/// Validates an environment variable key matching `^[A-Za-z_][A-Za-z0-9_]*$`.
+pub fn validate_variable_name(name: str) fails { ValidationError } {
+    let n = name.len()
+    if n == 0 || !is_var_start(name.byte(0)) {
+        fail ValidationError.InvalidVariableName { name: name.clone() }
+    }
+    for i in 1..n {
+        if !is_var_char(name.byte(i)) {
+            fail ValidationError.InvalidVariableName { name: name.clone() }
+        }
+    }
+}
+
+/// Validates a semantic version matching `^[0-9]+\.[0-9]+\.[0-9]+$`.
+pub fn validate_semver(value: str) fails { ValidationError } {
+    let parts = value.split(".")
+    if parts.len() != 3 {
+        fail ValidationError.InvalidSemver { value: value.clone() }
+    }
+    for i in 0..3 {
+        let part = parts[i]
+        if part.is_empty() {
+            fail ValidationError.InvalidSemver { value: value.clone() }
+        }
+        for j in 0..part.len() {
+            if !is_ascii_digit(part.byte(j)) {
+                fail ValidationError.InvalidSemver { value: value.clone() }
+            }
+        }
+    }
+}
+
+/// Validates HTTP status codes within `[100, 599]`.
+pub fn validate_status_code(code: u64) fails { ValidationError } {
+    if code < MIN_HTTP_STATUS || code > MAX_HTTP_STATUS {
+        fail ValidationError.InvalidStatusCode { code }
+    }
+}
+
+priv fn validate_headers(headers: Vec<Header>) fails { ValidationError } {
+    for i in 0..headers.len() {
+        if headers[i].name.trim().is_empty() {
+            fail ValidationError.EmptyHeaderName { index: i }
+        }
+    }
+}
+
+/// Validates a `Request` against `request.schema.json` invariants.
+pub fn validate_request(request: Request) fails { ValidationError } {
+    validate_identifier("id", request.id)?
+    require_non_empty("name", request.name)?
+    require_non_empty("url", request.url)?
+    validate_headers(request.headers)?
+    if request.body.mode is .None && !request.body.content.is_empty() {
+        fail ValidationError.BodyContentNotAllowed
+    }
+}
+
+/// Validates an `Environment` against `environment.schema.json` invariants.
+pub fn validate_environment(env: Environment) fails { ValidationError } {
+    validate_identifier("id", env.id)?
+    require_non_empty("name", env.name)?
+    let keys = env.variables.keys_view()
+    for i in 0..keys.len() {
+        validate_variable_name(keys[i])?
+    }
+}
+
+/// Validates a `Folder` against `collection.schema.json` invariants.
+pub fn validate_folder(folder: Folder) fails { ValidationError } {
+    validate_identifier("folder.id", folder.id)?
+    require_non_empty("folder.name", folder.name)?
+    let seen: Set<str> = Set.new()
+    for i in 0..folder.requests.len() {
+        let req_id = folder.requests[i]
+        validate_identifier("folder.requests", req_id)?
+        if !seen.insert(req_id.clone()) {
+            fail ValidationError.DuplicateItem {
+                field: "folder.requests",
+                value: req_id.clone(),
+            }
+        }
+    }
+}
+
+/// Validates a `Collection` against `collection.schema.json` invariants.
+pub fn validate_collection(collection: Collection) fails { ValidationError } {
+    validate_identifier("id", collection.id)?
+    require_non_empty("name", collection.name)?
+    validate_semver(collection.version)?
+    let seen_folders: Set<str> = Set.new()
+    for i in 0..collection.folders.len() {
+        let folder = collection.folders[i]
+        validate_folder(folder)?
+        if !seen_folders.insert(folder.id.clone()) {
+            fail ValidationError.DuplicateItem {
+                field: "folders",
+                value: folder.id.clone(),
+            }
+        }
+    }
+}
+
+/// Validates a `ResponseSnapshot` against `response.schema.json` invariants.
+pub fn validate_snapshot(snapshot: ResponseSnapshot) fails { ValidationError } {
+    require_non_empty("id", snapshot.id)?
+    validate_identifier("requestId", snapshot.request_id)?
+    require_non_empty("name", snapshot.name)?
+    validate_status_code(snapshot.status_code)?
+    validate_headers(snapshot.headers)?
+    require_non_empty("timestamp", snapshot.timestamp)?
+}

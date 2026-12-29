@@ -1,0 +1,561 @@
+/// Unit tests for application use cases using pure in-memory `provide` layers.
+namespace bloodline.core.tests
+
+priv struct MockHttpInner {
+    recorded: Vec<bloodline.core.domain.Request>,
+    next_response: bloodline.core.domain.HttpResponse,
+    next_error: Option<bloodline.core.application.HttpError>,
+}
+
+priv struct MockHttpState {
+    priv inner: Shared<Mutex<MockHttpInner>>,
+}
+
+priv fn make_ok_response() -> bloodline.core.domain.HttpResponse {
+    bloodline.core.domain.HttpResponse {
+        status_code: 200,
+        status_text: "OK",
+        duration_ms: 42,
+        headers: [
+            bloodline.core.domain.Header {
+                name: "content-type",
+                value: "application/json",
+                enabled: true,
+            },
+        ],
+        body: "{\"status\":\"ok\"}",
+    }
+}
+
+priv fn new_mock_http(
+    response: bloodline.core.domain.HttpResponse,
+    error: Option<bloodline.core.application.HttpError>,
+) -> MockHttpState {
+    let inner_data = MockHttpInner {
+        recorded: [],
+        next_response: response.clone(),
+        next_error: error.clone(),
+    }
+    MockHttpState { inner: Shared.new_mutex<MockHttpInner>(move inner_data) }
+}
+
+priv fn close_mock_http(move state: MockHttpState) {
+    let MockHttpState { inner } = move state
+    Shared.release_mutex<MockHttpInner>(move inner)
+}
+
+priv fn recorded_requests(state: MockHttpState) -> Vec<bloodline.core.domain.Request> {
+    Shared.with_mutex<MockHttpInner, Vec<bloodline.core.domain.Request>>(state.inner, { mut st: MockHttpInner =>
+        st.recorded.clone()
+    })
+}
+
+priv fn execute_mock_http(
+    state: MockHttpState,
+    request: bloodline.core.domain.Request,
+) -> bloodline.core.domain.HttpResponse fails { bloodline.core.application.HttpError } {
+    let outcome = Shared.with_mutex<MockHttpInner, Result<bloodline.core.domain.HttpResponse, bloodline.core.application.HttpError>>(
+        state.inner,
+        { mut st: MockHttpInner =>
+            st.recorded.push(request.clone())
+            match st.next_error {
+                .Some(err) => .Err(err.clone()),
+                .None => .Ok(st.next_response.clone()),
+            }
+        },
+    )
+    match outcome {
+        .Ok(resp) => resp,
+        .Err(err) => fail err,
+    }
+}
+
+priv layer MemoryHttpClient(state: MockHttpState): bloodline.core.application.HttpClient {
+    fn execute(request: bloodline.core.domain.Request) -> bloodline.core.domain.HttpResponse fails { bloodline.core.application.HttpError } {
+        execute_mock_http(state, request)?
+    }
+}
+
+priv struct StoredEnvironment {
+    collection_id: str,
+    env: bloodline.core.domain.Environment,
+}
+
+priv struct StoredRequest {
+    collection_id: str,
+    folder_id: str,
+    request: bloodline.core.domain.Request,
+}
+
+priv struct StoredSnapshot {
+    collection_id: str,
+    folder_id: str,
+    snapshot: bloodline.core.domain.ResponseSnapshot,
+}
+
+priv struct MockStoreInner {
+    collections: Vec<bloodline.core.domain.Collection>,
+    environments: Vec<StoredEnvironment>,
+    requests: Vec<StoredRequest>,
+    snapshots: Vec<StoredSnapshot>,
+}
+
+priv struct MockStoreState {
+    priv inner: Shared<Mutex<MockStoreInner>>,
+}
+
+priv fn new_mock_store() -> MockStoreState {
+    let data = MockStoreInner {
+        collections: [],
+        environments: [],
+        requests: [],
+        snapshots: [],
+    }
+    MockStoreState { inner: Shared.new_mutex<MockStoreInner>(move data) }
+}
+
+priv fn close_mock_store(move state: MockStoreState) {
+    let MockStoreState { inner } = move state
+    Shared.release_mutex<MockStoreInner>(move inner)
+}
+
+priv fn store_load_collection(
+    state: MockStoreState,
+    collection_id: str,
+) -> bloodline.core.domain.Collection fails { bloodline.core.application.StorageError } {
+    let found = Shared.with_mutex<MockStoreInner, Option<bloodline.core.domain.Collection>>(
+        state.inner,
+        { mut st: MockStoreInner =>
+            for i in 0..st.collections.len() {
+                if st.collections[i].id == collection_id {
+                    return .Some(st.collections[i].clone())
+                }
+            }
+            .None
+        },
+    )
+    let .Some(collection) = found else {
+        fail bloodline.core.application.StorageError.NotFound {
+            entity: "collection",
+            id: collection_id.clone(),
+        }
+    }
+    collection
+}
+
+priv fn store_save_collection(state: MockStoreState, collection: bloodline.core.domain.Collection) {
+    Shared.with_mutex<MockStoreInner, ()>(state.inner, { mut st: MockStoreInner =>
+        for i in 0..st.collections.len() {
+            if st.collections[i].id == collection.id {
+                st.collections[i] = collection.clone()
+                return
+            }
+        }
+        st.collections.push(collection.clone())
+    })
+}
+
+priv fn clone_env(env: bloodline.core.domain.Environment) -> bloodline.core.domain.Environment {
+    let copy = bloodline.core.domain.Environment.new(env.id, env.name)
+    let keys = env.variables.keys_view()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if env.variables.lookup_str(key) is .Some(val) {
+            copy.variables.insert(key.clone(), val)
+        }
+    }
+    copy
+}
+
+priv fn store_load_environment(
+    state: MockStoreState,
+    collection_id: str,
+    env_id: str,
+) -> bloodline.core.domain.Environment fails { bloodline.core.application.StorageError } {
+    let found = Shared.with_mutex<MockStoreInner, Option<bloodline.core.domain.Environment>>(
+        state.inner,
+        { mut st: MockStoreInner =>
+            for i in 0..st.environments.len() {
+                let entry = st.environments[i]
+                if entry.collection_id == collection_id && entry.env.id == env_id {
+                    return .Some(clone_env(entry.env))
+                }
+            }
+            .None
+        },
+    )
+    let .Some(env) = found else {
+        fail bloodline.core.application.StorageError.NotFound {
+            entity: "environment",
+            id: env_id.clone(),
+        }
+    }
+    env
+}
+
+priv fn store_save_environment(
+    state: MockStoreState,
+    collection_id: str,
+    env: bloodline.core.domain.Environment,
+) {
+    Shared.with_mutex<MockStoreInner, ()>(state.inner, { mut st: MockStoreInner =>
+        for i in 0..st.environments.len() {
+            if st.environments[i].collection_id == collection_id && st.environments[i].env.id == env.id {
+                st.environments[i] = StoredEnvironment {
+                    collection_id: collection_id.clone(),
+                    env: clone_env(env),
+                }
+                return
+            }
+        }
+        st.environments.push(StoredEnvironment {
+            collection_id: collection_id.clone(),
+            env: clone_env(env),
+        })
+    })
+}
+
+priv fn store_load_request(
+    state: MockStoreState,
+    collection_id: str,
+    folder_id: str,
+    request_id: str,
+) -> bloodline.core.domain.Request fails { bloodline.core.application.StorageError } {
+    let found = Shared.with_mutex<MockStoreInner, Option<bloodline.core.domain.Request>>(
+        state.inner,
+        { mut st: MockStoreInner =>
+            for i in 0..st.requests.len() {
+                let entry = st.requests[i]
+                if entry.collection_id == collection_id
+                    && entry.folder_id == folder_id
+                    && entry.request.id == request_id
+                {
+                    return .Some(entry.request.clone())
+                }
+            }
+            .None
+        },
+    )
+    let .Some(request) = found else {
+        fail bloodline.core.application.StorageError.NotFound {
+            entity: "request",
+            id: request_id.clone(),
+        }
+    }
+    request
+}
+
+priv fn store_save_request(
+    state: MockStoreState,
+    collection_id: str,
+    folder_id: str,
+    request: bloodline.core.domain.Request,
+) {
+    Shared.with_mutex<MockStoreInner, ()>(state.inner, { mut st: MockStoreInner =>
+        for i in 0..st.requests.len() {
+            if st.requests[i].collection_id == collection_id
+                && st.requests[i].folder_id == folder_id
+                && st.requests[i].request.id == request.id
+            {
+                st.requests[i] = StoredRequest {
+                    collection_id: collection_id.clone(),
+                    folder_id: folder_id.clone(),
+                    request: request.clone(),
+                }
+                return
+            }
+        }
+        st.requests.push(StoredRequest {
+            collection_id: collection_id.clone(),
+            folder_id: folder_id.clone(),
+            request: request.clone(),
+        })
+    })
+}
+
+priv fn store_save_snapshot(
+    state: MockStoreState,
+    collection_id: str,
+    folder_id: str,
+    snapshot: bloodline.core.domain.ResponseSnapshot,
+) {
+    Shared.with_mutex<MockStoreInner, ()>(state.inner, { mut st: MockStoreInner =>
+        st.snapshots.push(StoredSnapshot {
+            collection_id: collection_id.clone(),
+            folder_id: folder_id.clone(),
+            snapshot: snapshot.clone(),
+        })
+    })
+}
+
+priv fn store_list_snapshots(
+    state: MockStoreState,
+    collection_id: str,
+    folder_id: str,
+    request_id: str,
+) -> Vec<bloodline.core.domain.ResponseSnapshot> {
+    Shared.with_mutex<MockStoreInner, Vec<bloodline.core.domain.ResponseSnapshot>>(
+        state.inner,
+        { mut st: MockStoreInner =>
+            let out: Vec<bloodline.core.domain.ResponseSnapshot> = []
+            for i in 0..st.snapshots.len() {
+                let entry = st.snapshots[i]
+                if entry.collection_id == collection_id
+                    && entry.folder_id == folder_id
+                    && entry.snapshot.request_id == request_id
+                {
+                    out.push(entry.snapshot.clone())
+                }
+            }
+            out
+        },
+    )
+}
+
+priv layer MemoryCollectionStore(state: MockStoreState): bloodline.core.application.CollectionStore {
+    fn load_collection(collection_id: str) -> bloodline.core.domain.Collection fails { bloodline.core.application.StorageError } {
+        store_load_collection(state, collection_id)?
+    }
+    fn save_collection(collection: bloodline.core.domain.Collection) fails { bloodline.core.application.StorageError } {
+        store_save_collection(state, collection)
+    }
+    fn load_environment(collection_id: str, env_id: str) -> bloodline.core.domain.Environment fails { bloodline.core.application.StorageError } {
+        store_load_environment(state, collection_id, env_id)?
+    }
+    fn save_environment(collection_id: str, env: bloodline.core.domain.Environment) fails { bloodline.core.application.StorageError } {
+        store_save_environment(state, collection_id, env)
+    }
+    fn load_request(collection_id: str, folder_id: str, request_id: str) -> bloodline.core.domain.Request fails { bloodline.core.application.StorageError } {
+        store_load_request(state, collection_id, folder_id, request_id)?
+    }
+    fn save_request(collection_id: str, folder_id: str, request: bloodline.core.domain.Request) fails { bloodline.core.application.StorageError } {
+        store_save_request(state, collection_id, folder_id, request)
+    }
+    fn save_snapshot(collection_id: str, folder_id: str, snapshot: bloodline.core.domain.ResponseSnapshot) fails { bloodline.core.application.StorageError } {
+        store_save_snapshot(state, collection_id, folder_id, snapshot)
+    }
+    fn list_snapshots(collection_id: str, folder_id: str, request_id: str) -> Vec<bloodline.core.domain.ResponseSnapshot> fails { bloodline.core.application.StorageError } {
+        store_list_snapshots(state, collection_id, folder_id, request_id)
+    }
+}
+
+priv layer FixedClock(timestamp: str): bloodline.core.application.Clock {
+    fn now_iso_utc() -> str { timestamp.clone() }
+}
+
+priv layer DeterministicIdGenerator: bloodline.core.application.IdGenerator {
+    fn next_snapshot_id(request_id: str, timestamp_iso: str) -> str {
+        let safe_ts = timestamp_iso.replace(":", "-")
+        "${request_id}_${safe_ts}"
+    }
+}
+
+test "send_request interpolates variables, drops disabled headers, and executes via HttpClient" {
+    let http = new_mock_http(make_ok_response(), .None)
+    defer close_mock_http(move http)
+
+    let env = bloodline.core.domain.Environment.new("local", "Local")
+    env.variables.insert("base_url", "http://localhost:8080")
+    env.variables.insert("api_token", "secret")
+    env.variables.insert("email", "dev@example.com")
+
+    let req = bloodline.core.domain.Request {
+        id: "login",
+        name: "Login",
+        method: .Post,
+        url: "{{base_url}}/auth/login",
+        headers: [
+            bloodline.core.domain.Header { name: "Authorization", value: "Bearer {{api_token}}", enabled: true },
+            bloodline.core.domain.Header { name: "X-Skip", value: "{{unused}}", enabled: false },
+        ],
+        body: bloodline.core.domain.RequestBody { mode: .Json, content: "{\"email\":\"{{email}}\"}" },
+    }
+
+    provide { MemoryHttpClient(http) } {
+        let resp = bloodline.core.application.send_request(req, env)?
+        assert resp.status_code == 200
+        assert resp.duration_ms == 42
+    }
+
+    let sent = recorded_requests(http)
+    assert sent.len() == 1
+    assert sent[0].url == "http://localhost:8080/auth/login"
+    assert sent[0].headers.len() == 1
+    assert sent[0].headers[0].value == "Bearer secret"
+    assert sent[0].body.content == "{\"email\":\"dev@example.com\"}"
+}
+
+test "send_request fails on missing variable before invoking HttpClient" {
+    let http = new_mock_http(make_ok_response(), .None)
+    defer close_mock_http(move http)
+
+    let env = bloodline.core.domain.Environment.new("local", "Local")
+    let req = bloodline.core.domain.Request {
+        id: "health",
+        name: "Health Check",
+        method: .Get,
+        url: "{{base_url}}/health",
+        headers: [],
+        body: bloodline.core.domain.RequestBody.empty(),
+    }
+
+    provide { MemoryHttpClient(http) } {
+        let caught = bloodline.core.application.send_request(req, env) catch {
+            bloodline.core.domain.InterpolationError.MissingVariable { variable, field } => {
+                assert variable == "base_url" && field == "url"
+                bloodline.core.domain.HttpResponse {
+                    status_code: 0,
+                    status_text: "caught",
+                    duration_ms: 0,
+                    headers: [],
+                    body: "",
+                }
+            },
+            _ => ?,
+        }
+        assert caught.status_text == "caught"
+    }
+
+    assert recorded_requests(http).len() == 0
+}
+
+test "send_request propagates HttpError.CorsBlocked from HttpClient" {
+    let cors_err = bloodline.core.application.HttpError.CorsBlocked { url: "https://api.example.com/health" }
+    let http = new_mock_http(make_ok_response(), .Some(cors_err))
+    defer close_mock_http(move http)
+
+    let env = bloodline.core.domain.Environment.new("prod", "Production")
+    env.variables.insert("base_url", "https://api.example.com")
+    let req = bloodline.core.domain.Request {
+        id: "health",
+        name: "Health Check",
+        method: .Get,
+        url: "{{base_url}}/health",
+        headers: [],
+        body: bloodline.core.domain.RequestBody.empty(),
+    }
+
+    provide { MemoryHttpClient(http) } {
+        let caught = bloodline.core.application.send_request(req, env) catch {
+            bloodline.core.application.HttpError.CorsBlocked { url } => {
+                assert url == "https://api.example.com/health"
+                bloodline.core.domain.HttpResponse {
+                    status_code: 0,
+                    status_text: "cors_caught",
+                    duration_ms: 0,
+                    headers: [],
+                    body: "",
+                }
+            },
+            _ => ?,
+        }
+        assert caught.status_text == "cors_caught"
+    }
+}
+
+test "save_snapshot builds validated snapshot with Clock and IdGenerator and persists it" {
+    let store = new_mock_store()
+    defer close_mock_store(move store)
+
+    provide {
+        MemoryCollectionStore(store),
+        FixedClock("2026-12-29T12:00:00Z"),
+        DeterministicIdGenerator,
+    } {
+        let saved = bloodline.core.application.save_snapshot(
+            "demo-api",
+            "auth",
+            "health",
+            "Health Check - 200 OK",
+            make_ok_response(),
+        )?
+        assert saved.id == "health_2026-12-29T12-00-00Z"
+        assert saved.timestamp == "2026-12-29T12:00:00Z"
+        assert saved.status_code == 200
+
+        let listed = bloodline.core.application.CollectionStore.list_snapshots("demo-api", "auth", "health")?
+        assert listed.len() == 1
+        assert listed[0] == saved
+    }
+}
+
+test "switch_environment loads valid environments and fails NotFound when missing" {
+    let store = new_mock_store()
+    defer close_mock_store(move store)
+
+    let local = bloodline.core.domain.Environment.new("local", "Local")
+    local.variables.insert("base_url", "http://localhost:8080")
+    let prod = bloodline.core.domain.Environment.new("prod", "Production")
+    prod.variables.insert("base_url", "https://api.example.com")
+    store_save_environment(store, "demo-api", local)
+    store_save_environment(store, "demo-api", prod)
+
+    provide { MemoryCollectionStore(store) } {
+        let loaded_local = bloodline.core.application.switch_environment("demo-api", "local")?
+        let loaded_prod = bloodline.core.application.switch_environment("demo-api", "prod")?
+        assert loaded_local == local
+        assert loaded_prod == prod
+
+        let missing_caught = bloodline.core.application.switch_environment("demo-api", "staging") catch {
+            bloodline.core.application.StorageError.NotFound { entity, id } => {
+                assert entity == "environment" && id == "staging"
+                bloodline.core.domain.Environment.new("missing", "Missing")
+            },
+            _ => ?,
+        }
+        assert missing_caught.id == "missing"
+    }
+}
+
+test "load_collection loads valid collection, rejects bad id, and propagates NotFound" {
+    let store = new_mock_store()
+    defer close_mock_store(move store)
+
+    let col = bloodline.core.domain.Collection {
+        id: "demo-api",
+        name: "Demo API",
+        version: "0.1.0",
+        description: "Sample collection",
+        folders: [
+            bloodline.core.domain.Folder {
+                id: "auth",
+                name: "Auth",
+                requests: ["health", "login"],
+            },
+        ],
+    }
+    store_save_collection(store, col)
+
+    provide { MemoryCollectionStore(store) } {
+        let loaded = bloodline.core.application.load_collection("demo-api")?
+        assert loaded == col
+
+        let bad_caught = bloodline.core.application.load_collection("Bad Id") catch {
+            bloodline.core.domain.ValidationError.InvalidIdentifier { field, value } => {
+                assert field == "collection_id" && value == "Bad Id"
+                bloodline.core.domain.Collection {
+                    id: "bad-caught",
+                    name: "",
+                    version: "0.0.0",
+                    folders: [],
+                }
+            },
+            _ => ?,
+        }
+        assert bad_caught.id == "bad-caught"
+
+        let missing_caught = bloodline.core.application.load_collection("other-api") catch {
+            bloodline.core.application.StorageError.NotFound { entity, id } => {
+                assert entity == "collection" && id == "other-api"
+                bloodline.core.domain.Collection {
+                    id: "missing-caught",
+                    name: "",
+                    version: "0.0.0",
+                    folders: [],
+                }
+            },
+            _ => ?,
+        }
+        assert missing_caught.id == "missing-caught"
+    }
+}

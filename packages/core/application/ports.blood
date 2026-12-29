@@ -1,0 +1,30 @@
+/// Hexagonal ports expressed as pure Blood services (`needs` / `provide`).
+/// Platform adapters in `packages/app` implement concrete `layer`s for these services.
+namespace bloodline.core.application
+
+/// Outbound port for executing a validated, variable-resolved HTTP request.
+pub service HttpClient {
+    fn execute(request: bloodline.core.domain.Request) -> bloodline.core.domain.HttpResponse fails { HttpError }
+}
+
+/// Outbound port for reading and writing Git-friendly collection persistence entities.
+pub service CollectionStore {
+    fn load_collection(collection_id: str) -> bloodline.core.domain.Collection fails { StorageError }
+    fn save_collection(collection: bloodline.core.domain.Collection) fails { StorageError }
+    fn load_environment(collection_id: str, env_id: str) -> bloodline.core.domain.Environment fails { StorageError }
+    fn save_environment(collection_id: str, env: bloodline.core.domain.Environment) fails { StorageError }
+    fn load_request(collection_id: str, folder_id: str, request_id: str) -> bloodline.core.domain.Request fails { StorageError }
+    fn save_request(collection_id: str, folder_id: str, request: bloodline.core.domain.Request) fails { StorageError }
+    fn save_snapshot(collection_id: str, folder_id: str, snapshot: bloodline.core.domain.ResponseSnapshot) fails { StorageError }
+    fn list_snapshots(collection_id: str, folder_id: str, request_id: str) -> Vec<bloodline.core.domain.ResponseSnapshot> fails { StorageError }
+}
+
+/// Outbound port providing UTC ISO 8601 timestamps for response snapshots.
+pub service Clock {
+    fn now_iso_utc() -> str
+}
+
+/// Outbound port generating deterministic or unique snapshot identifiers.
+pub service IdGenerator {
+    fn next_snapshot_id(request_id: str, timestamp_iso: str) -> str
+}

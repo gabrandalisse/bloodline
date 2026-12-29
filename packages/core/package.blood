@@ -1,0 +1,7 @@
+/// Pure domain and application core for Bloodline.
+/// Empty `caps: []` compiler-enforces zero host I/O, network, clock, or UI authority.
+Package {
+    name: "bloodline_core"
+    src: "."
+    caps: []
+}

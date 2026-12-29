@@ -1,0 +1,29 @@
+/// Explicit domain error types for HTTP parsing, validation, and variable interpolation.
+namespace bloodline.core.domain
+
+/// Raised when parsing an unsupported or malformed HTTP method string.
+@derive(std.Eq, std.Show)
+pub struct InvalidMethodError {
+    pub raw: str,
+}
+
+/// Raised when a domain entity or value object violates schema/domain invariants.
+@derive(std.Eq, std.Show)
+pub enum ValidationError {
+    EmptyField { field: str },
+    InvalidIdentifier { field: str, value: str },
+    InvalidVariableName { name: str },
+    InvalidSemver { value: str },
+    InvalidStatusCode { code: u64 },
+    EmptyHeaderName { index: u64 },
+    DuplicateItem { field: str, value: str },
+    BodyContentNotAllowed,
+}
+
+/// Raised when resolving `{{var_name}}` placeholders against an environment fails.
+@derive(std.Eq, std.Show)
+pub enum InterpolationError {
+    MissingVariable { variable: str, field: str },
+    EmptyPlaceholder { field: str, offset: u64 },
+    UnclosedPlaceholder { field: str, offset: u64 },
+}

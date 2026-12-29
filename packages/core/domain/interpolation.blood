@@ -1,0 +1,96 @@
+/// Pure `{{var_name}}` variable interpolation across URL, headers, and request body.
+namespace bloodline.core.domain
+
+pub const PLACEHOLDER_OPEN: str = "{{"
+pub const PLACEHOLDER_CLOSE: str = "}}"
+pub const FIELD_URL: str = "url"
+pub const FIELD_BODY: str = "body"
+
+/// Replaces all `{{var_name}}` placeholders in `input` using `env.variables`.
+/// Fails explicitly when a placeholder is empty, unclosed, or references an undefined variable.
+pub fn interpolate_text(input: str, env: Environment, field: str) -> str fails { InterpolationError } {
+    let out: str = ""
+    let total = input.len()
+    loop (cursor: u64 = 0) {
+        if cursor >= total { break out }
+        let open_res = try input.find_from(PLACEHOLDER_OPEN, cursor)
+        let .Ok(open_idx) = open_res else {
+            out.push(input[cursor..total])
+            break out
+        }
+        out.push(input[cursor..open_idx])
+        let name_start = open_idx + PLACEHOLDER_OPEN.len()
+        let close_res = try input.find_from(PLACEHOLDER_CLOSE, name_start)
+        let .Ok(close_idx) = close_res else {
+            fail InterpolationError.UnclosedPlaceholder {
+                field: field.clone(),
+                offset: open_idx,
+            }
+        }
+        let inner = input[name_start..close_idx]
+        if inner.contains(PLACEHOLDER_OPEN) {
+            fail InterpolationError.UnclosedPlaceholder {
+                field: field.clone(),
+                offset: open_idx,
+            }
+        }
+        let var_name = inner.trim()
+        if var_name.is_empty() {
+            fail InterpolationError.EmptyPlaceholder {
+                field: field.clone(),
+                offset: open_idx,
+            }
+        }
+        let .Some(value) = env.variables.lookup_str(var_name) else {
+            fail InterpolationError.MissingVariable {
+                variable: var_name,
+                field: field.clone(),
+            }
+        }
+        out.push(value)
+        continue(close_idx + PLACEHOLDER_CLOSE.len())
+    }
+}
+
+priv fn interpolate_headers(headers: Vec<Header>, env: Environment) -> Vec<Header> fails { InterpolationError } {
+    let resolved: Vec<Header> = Vec.with_capacity(headers.len())
+    for i in 0..headers.len() {
+        let header = headers[i]
+        if !header.enabled { continue }
+        let field_label = "header:${header.name}"
+        let resolved_name = interpolate_text(header.name, env, field_label)?
+        let resolved_value = interpolate_text(header.value, env, field_label)?
+        resolved.push(Header {
+            name: resolved_name,
+            value: resolved_value,
+            enabled: true,
+        })
+    }
+    resolved
+}
+
+priv fn interpolate_body(body: RequestBody, env: Environment) -> RequestBody fails { InterpolationError } {
+    match body.mode {
+        .None => RequestBody.empty(),
+        .Json | .Raw => {
+            let content = interpolate_text(body.content, env, FIELD_BODY)?
+            RequestBody { mode: body.mode, content }
+        },
+    }
+}
+
+/// Returns a new `Request` with all `{{var_name}}` placeholders resolved across URL, enabled
+/// headers, and request body. Disabled headers are excluded from the resolved request.
+pub fn interpolate_request(request: Request, env: Environment) -> Request fails { InterpolationError } {
+    let url = interpolate_text(request.url, env, FIELD_URL)?
+    let headers = interpolate_headers(request.headers, env)?
+    let body = interpolate_body(request.body, env)?
+    Request {
+        id: request.id.clone(),
+        name: request.name.clone(),
+        method: request.method,
+        url,
+        headers,
+        body,
+    }
+}

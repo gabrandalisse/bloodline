@@ -1,0 +1,136 @@
+/// Unit tests for pure `{{var_name}}` variable interpolation.
+namespace bloodline.core.tests
+
+priv fn make_demo_env() -> bloodline.core.domain.Environment {
+    let env = bloodline.core.domain.Environment.new("local", "Local")
+    env.variables.insert("base_url", "http://localhost:8080")
+    env.variables.insert("api_token", "tok_dev_123")
+    env.variables.insert("email", "dev@example.com")
+    env.variables.insert("host", "127.0.0.1")
+    env.variables.insert("port", "9090")
+    env
+}
+
+priv fn make_login_request() -> bloodline.core.domain.Request {
+    let headers: Vec<bloodline.core.domain.Header> = [
+        bloodline.core.domain.Header {
+            name: "Content-Type",
+            value: "application/json",
+            enabled: true,
+        },
+        bloodline.core.domain.Header {
+            name: "Authorization",
+            value: "Bearer {{api_token}}",
+            enabled: true,
+        },
+        bloodline.core.domain.Header {
+            name: "X-Disabled",
+            value: "{{missing_disabled_var}}",
+            enabled: false,
+        },
+    ]
+    bloodline.core.domain.Request {
+        id: "login",
+        name: "Login",
+        method: .Post,
+        url: "{{base_url}}/auth/login",
+        headers,
+        body: bloodline.core.domain.RequestBody {
+            mode: .Json,
+            content: "{\"email\":\"{{email}}\"}",
+        },
+    }
+}
+
+test "interpolates url, enabled headers, and json body while dropping disabled headers" {
+    let env = make_demo_env()
+    let req = make_login_request()
+    let resolved = bloodline.core.domain.interpolate_request(req, env)?
+
+    assert resolved.url == "http://localhost:8080/auth/login"
+    assert resolved.headers.len() == 2
+    assert resolved.headers[0].name == "Content-Type"
+    assert resolved.headers[0].value == "application/json"
+    assert resolved.headers[1].name == "Authorization"
+    assert resolved.headers[1].value == "Bearer tok_dev_123"
+    assert resolved.body.mode == .Json
+    assert resolved.body.content == "{\"email\":\"dev@example.com\"}"
+}
+
+test "trims whitespace inside placeholders and supports adjacent placeholders" {
+    let env = make_demo_env()
+    let spaced = bloodline.core.domain.interpolate_text("{{ base_url }}/health", env, "url")?
+    let adjacent = bloodline.core.domain.interpolate_text("http://{{host}}:{{port}}", env, "url")?
+
+    assert spaced == "http://localhost:8080/health"
+    assert adjacent == "http://127.0.0.1:9090"
+}
+
+test "leaves plain text without placeholders unchanged" {
+    let env = make_demo_env()
+    let out = bloodline.core.domain.interpolate_text("https://example.com/status", env, "url")?
+    assert out == "https://example.com/status"
+}
+
+test "fails with MissingVariable and exact field context for url, header, and body" {
+    let env = bloodline.core.domain.Environment.new("empty", "Empty")
+
+    let url_err = bloodline.core.domain.interpolate_text("{{base_url}}/health", env, "url") catch { e => {
+        assert e == .MissingVariable { variable: "base_url", field: "url" }
+        ""
+    }}
+    assert url_err == ""
+
+    let req_header = bloodline.core.domain.Request {
+        id: "health",
+        name: "Health",
+        method: .Get,
+        url: "http://localhost/health",
+        headers: [
+            bloodline.core.domain.Header {
+                name: "Authorization",
+                value: "Bearer {{api_token}}",
+                enabled: true,
+            },
+        ],
+        body: bloodline.core.domain.RequestBody.empty(),
+    }
+    let header_res = try bloodline.core.domain.interpolate_request(req_header, env)
+    assert header_res is .Err(.MissingVariable { variable, field })
+        && variable == "api_token"
+        && field == "header:Authorization"
+
+    let req_body = bloodline.core.domain.Request {
+        id: "login",
+        name: "Login",
+        method: .Post,
+        url: "http://localhost/login",
+        headers: [],
+        body: bloodline.core.domain.RequestBody {
+            mode: .Json,
+            content: "{\"email\":\"{{email}}\"}",
+        },
+    }
+    let body_res = try bloodline.core.domain.interpolate_request(req_body, env)
+    assert body_res is .Err(.MissingVariable { variable, field })
+        && variable == "email"
+        && field == "body"
+}
+
+test "fails with EmptyPlaceholder for empty or whitespace-only braces" {
+    let env = make_demo_env()
+    let r1 = try bloodline.core.domain.interpolate_text("http://host/{{}}", env, "url")
+    let r2 = try bloodline.core.domain.interpolate_text("http://host/{{   }}", env, "url")
+
+    assert r1 is .Err(.EmptyPlaceholder { field, offset }) && field == "url" && offset == 12
+    assert r2 is .Err(.EmptyPlaceholder { field, offset }) && field == "url" && offset == 12
+}
+
+test "fails with UnclosedPlaceholder for unclosed or nested opening braces" {
+    let env = make_demo_env()
+    let r1 = try bloodline.core.domain.interpolate_text("{{base_url", env, "url")
+    let r2 = try bloodline.core.domain.interpolate_text("{{a {{b}}", env, "body")
+
+    assert r1 is .Err(.UnclosedPlaceholder { field, offset }) && field == "url" && offset == 0
+    assert r2 is .Err(.UnclosedPlaceholder { field, offset }) && field == "body" && offset == 0
+}

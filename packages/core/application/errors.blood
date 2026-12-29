@@ -1,0 +1,18 @@
+/// Explicit error types for hexagonal port failures (HTTP and storage).
+namespace bloodline.core.application
+
+/// Raised by `HttpClient` adapters when executing an HTTP request fails.
+@derive(std.Eq, std.Show)
+pub enum HttpError {
+    TransportFailed { message: str },
+    Timeout { timeout_ms: u64 },
+    CorsBlocked { url: str },
+}
+
+/// Raised by `CollectionStore` adapters when reading or writing persistence files fails.
+@derive(std.Eq, std.Show)
+pub enum StorageError {
+    NotFound { entity: str, id: str },
+    InvalidFormat { path: str, detail: str },
+    WriteFailed { path: str, detail: str },
+}
