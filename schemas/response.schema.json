@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bloodline.dev/schemas/response.schema.json",
+  "title": "Bloodline Response Snapshot",
+  "description": "Saved HTTP response snapshot (responses/<folder>/<request>_<timestamp>.json).",
+  "type": "object",
+  "required": [
+    "id",
+    "requestId",
+    "name",
+    "statusCode",
+    "statusText",
+    "durationMs",
+    "headers",
+    "body",
+    "timestamp"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique snapshot identifier (e.g. health_2026-12-29T12-00-00Z)."
+    },
+    "requestId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifier of the request that produced this response."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable label for the saved snapshot."
+    },
+    "statusCode": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 599,
+      "description": "HTTP response status code."
+    },
+    "statusText": {
+      "type": "string",
+      "description": "HTTP reason phrase (e.g. OK, Created, Unauthorized)."
+    },
+    "durationMs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "End-to-end request latency in milliseconds."
+    },
+    "headers": {
+      "type": "array",
+      "description": "Ordered list of HTTP response headers.",
+      "items": {
+        "$ref": "#/$defs/responseHeader"
+      }
+    },
+    "body": {
+      "type": "string",
+      "description": "Raw response body text (empty string if no body was returned)."
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 UTC timestamp when the response snapshot was captured."
+    }
+  },
+  "$defs": {
+    "responseHeader": {
+      "type": "object",
+      "required": ["name", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "HTTP response header name."
+        },
+        "value": {
+          "type": "string",
+          "description": "HTTP response header value."
+        }
+      }
+    }
+  }
+}

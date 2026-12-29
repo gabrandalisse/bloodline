@@ -1,0 +1,27 @@
+# Blood toolchain & native builds (macOS / Linux)
+target/
+build/
+dist/
+.blood/
+*.o
+*.a
+*.so
+*.dylib
+*.dSYM/
+
+# WebAssembly artifacts
+*.wasm
+*.wasm.map
+*.wat
+
+# Local environment overrides & secrets
+*.local.json
+.env
+.env.local
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/

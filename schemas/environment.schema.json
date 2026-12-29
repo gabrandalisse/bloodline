@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bloodline.dev/schemas/environment.schema.json",
+  "title": "Bloodline Environment",
+  "description": "Named variable environment for {{var_name}} template interpolation (environments/<env>.json).",
+  "type": "object",
+  "required": ["id", "name", "variables"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9-_]*$",
+      "description": "Stable identifier matching the environment filename."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable environment name (e.g. Local, Production)."
+    },
+    "variables": {
+      "type": "object",
+      "description": "Key-value string map used when interpolating {{var_name}} placeholders.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  }
+}

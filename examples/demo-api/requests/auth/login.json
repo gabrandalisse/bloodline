@@ -1,0 +1,22 @@
+{
+  "id": "login",
+  "name": "Login",
+  "method": "POST",
+  "url": "{{base_url}}/auth/login",
+  "headers": [
+    {
+      "name": "Content-Type",
+      "value": "application/json",
+      "enabled": true
+    },
+    {
+      "name": "Accept",
+      "value": "application/json",
+      "enabled": true
+    }
+  ],
+  "body": {
+    "mode": "json",
+    "content": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"demo-password\"\n}"
+  }
+}

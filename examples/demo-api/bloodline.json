@@ -1,0 +1,14 @@
+{
+  "id": "demo-api",
+  "name": "Demo API",
+  "version": "0.1.0",
+  "description": "Sample Bloodline collection demonstrating environments, {{variable}} interpolation, and saved response snapshots.",
+  "folders": [
+    {
+      "id": "auth",
+      "name": "Auth",
+      "description": "Service health check and authentication endpoints.",
+      "requests": ["health", "login"]
+    }
+  ]
+}

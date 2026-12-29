@@ -1,0 +1,9 @@
+{
+  "id": "prod",
+  "name": "Production",
+  "variables": {
+    "base_url": "https://api.example.com",
+    "api_token": "replace-with-prod-token",
+    "email": "ops@example.com"
+  }
+}

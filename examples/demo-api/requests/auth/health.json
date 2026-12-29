@@ -1,0 +1,22 @@
+{
+  "id": "health",
+  "name": "Health Check",
+  "method": "GET",
+  "url": "{{base_url}}/health",
+  "headers": [
+    {
+      "name": "Accept",
+      "value": "application/json",
+      "enabled": true
+    },
+    {
+      "name": "Authorization",
+      "value": "Bearer {{api_token}}",
+      "enabled": true
+    }
+  ],
+  "body": {
+    "mode": "none",
+    "content": ""
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bloodline.dev/schemas/request.schema.json",
+  "title": "Bloodline HTTP Request",
+  "description": "Serializable HTTP request definition (requests/<folder>/<request>.json).",
+  "type": "object",
+  "required": ["id", "name", "method", "url", "headers", "body"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9-_]*$",
+      "description": "Stable identifier matching the request filename."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable request name displayed in the sidebar."
+    },
+    "method": {
+      "type": "string",
+      "enum": ["GET", "POST", "PUT", "DELETE", "PATCH"],
+      "description": "HTTP method supported in MVP v0.1."
+    },
+    "url": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Target URL template; may contain {{var_name}} placeholders."
+    },
+    "headers": {
+      "type": "array",
+      "description": "Ordered list of HTTP request headers.",
+      "items": {
+        "$ref": "#/$defs/requestHeader"
+      }
+    },
+    "body": {
+      "$ref": "#/$defs/requestBody"
+    }
+  },
+  "$defs": {
+    "requestHeader": {
+      "type": "object",
+      "required": ["name", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "HTTP header field name."
+        },
+        "value": {
+          "type": "string",
+          "description": "HTTP header field value; may contain {{var_name}} placeholders."
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether this header is included when sending the request."
+        }
+      }
+    },
+    "requestBody": {
+      "type": "object",
+      "required": ["mode", "content"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["none", "json", "raw"],
+          "description": "Body editor and serialization mode."
+        },
+        "content": {
+          "type": "string",
+          "description": "Raw body payload text; may contain {{var_name}} placeholders. Empty string when mode is none."
+        }
+      }
+    }
+  }
+}

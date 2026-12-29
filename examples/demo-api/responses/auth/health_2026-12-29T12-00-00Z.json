@@ -1,0 +1,20 @@
+{
+  "id": "health_2026-12-29T12-00-00Z",
+  "requestId": "health",
+  "name": "Health Check - 200 OK",
+  "statusCode": 200,
+  "statusText": "OK",
+  "durationMs": 42,
+  "headers": [
+    {
+      "name": "content-type",
+      "value": "application/json; charset=utf-8"
+    },
+    {
+      "name": "x-request-id",
+      "value": "req_01jgv0demohealth"
+    }
+  ],
+  "body": "{\n  \"status\": \"ok\",\n  \"service\": \"demo-api\",\n  \"version\": \"1.0.0\"\n}",
+  "timestamp": "2026-12-29T12:00:00Z"
+}

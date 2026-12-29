@@ -1,0 +1,9 @@
+{
+  "id": "local",
+  "name": "Local",
+  "variables": {
+    "base_url": "http://localhost:8080",
+    "api_token": "dev-local-token-change-me",
+    "email": "dev@example.com"
+  }
+}
