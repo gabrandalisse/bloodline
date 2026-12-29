@@ -1,0 +1,12 @@
+/// Shared 3-pane dark-first UI components and presentation state for Bloodline.
+/// Empty `caps: []` compiler-enforces zero direct host I/O, network, or clock access.
+Package {
+    name: "bloodline_ui"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "bloodline_core" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

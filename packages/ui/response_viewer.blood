@@ -1,0 +1,194 @@
+/// Main bottom pane: Response Viewer (single-line status metadata, Body, Headers, and Saved tabs).
+namespace bloodline.ui
+
+priv struct DisplayResponse {
+    status_code: u64,
+    status_text: str,
+    duration_ms: u64,
+    headers: Vec<bloodline.core.domain.Header>,
+    body: str,
+    snapshot_label: Option<str>,
+}
+
+priv fn active_display_response(state: AppState) -> Option<DisplayResponse> {
+    if selected_snapshot(state) is .Some(snap) {
+        return .Some(DisplayResponse {
+            status_code: snap.status_code,
+            status_text: snap.status_text,
+            duration_ms: snap.duration_ms,
+            headers: snap.headers,
+            body: snap.body,
+            snapshot_label: .Some(snap.name),
+        })
+    }
+    if state.last_response is .Some(resp) {
+        return .Some(DisplayResponse {
+            status_code: resp.status_code,
+            status_text: resp.status_text.clone(),
+            duration_ms: resp.duration_ms,
+            headers: resp.headers.clone(),
+            body: resp.body.clone(),
+            snapshot_label: .None,
+        })
+    }
+    .None
+}
+
+priv fn format_body_for_display(raw: str) -> str {
+    if raw.trim().is_empty() { return "(empty body)" }
+    std.json.format_pretty(raw) catch {
+        std.json.Bad { .. } => raw.clone(),
+    }
+}
+
+priv fn draw_response_tab_item(key: str, label: str, active: bool, tab: ResponseTab, mut v: ui.View<UiMsg>) {
+    let btn_st = v.style(style_tab_button(active))
+    let bar_st = v.style(ui.Style.plain().with_bg(if active { color_crimson() } else { ui.Color.clear() }).with_corners(.Sharp))
+    v.col(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.button_box("btn", label, .Hug, .Fixed { pt: 30.0 }, btn_st, .SelectResponseTab { tab })
+        v.rect("indicator", ui.Box { w: .Fill, h: .Fixed { pt: ACTIVE_BAR_W }, style: bar_st })
+        v.decorative()
+    }
+}
+
+priv fn draw_status_line(display_opt: Option<DisplayResponse>, mut v: ui.View<UiMsg>) {
+    let muted_st = v.style(style_text(font_ui_sm(), color_text_muted()))
+    let mono_muted_st = v.style(style_text(font_mono_tabular(), color_text_muted()))
+
+    v.row("status_line", ui.Box { h: .Fixed { pt: 26.0 }, gap: 12.0, align: .Center }) { mut v =>
+        match display_opt {
+            .Some(resp) => {
+                let code_st = v.style(style_text(font_mono_tabular(), status_code_color(resp.status_code)))
+                v.text("status", "${resp.status_code} ${resp.status_text}", code_st)
+                v.text("latency", "${resp.duration_ms} ms", mono_muted_st)
+                if resp.snapshot_label is .Some(label) {
+                    let tag_st = v.style(ui.Style {
+                        pad: ui.Insets.xy(6.0, 2.0),
+                        radius: RADIUS_SM,
+                        corners: .Rounded,
+                        bg: .Some(color_active_tint()),
+                        color: .Some(color_crimson()),
+                        font: font_mono_bold(),
+                    })
+                    v.text("saved_tag", "Snapshot: $label", tag_st)
+                }
+            },
+            .None => v.text("idle", "Send a request to inspect the response.", muted_st),
+        }
+    }
+}
+
+priv fn draw_response_body(display_opt: Option<DisplayResponse>, mut v: ui.View<UiMsg>) {
+    let box_st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0),
+        radius: RADIUS_SM,
+        corners: .Rounded,
+        border_w: BORDER_W,
+        bg: .Some(color_elevated()),
+        border: .Some(color_border()),
+    })
+    let body_st = v.style(style_text(font_mono(), color_text_primary()))
+    let muted_st = v.style(style_text(font_ui_sm(), color_text_muted()))
+
+    v.scroll("resp_body", ui.Box { w: .Fill, h: .Fill, style: box_st }) { mut v =>
+        match display_opt {
+            .Some(resp) => v.text("content", format_body_for_display(resp.body), body_st),
+            .None => v.text("empty", "No response body yet.", muted_st),
+        }
+    }
+}
+
+priv fn draw_response_headers(display_opt: Option<DisplayResponse>, mut v: ui.View<UiMsg>) {
+    let key_st = v.style(style_text(font_mono(), color_text_muted()))
+    let val_st = v.style(style_text(font_mono(), color_text_primary()))
+    let muted_st = v.style(style_text(font_ui_sm(), color_text_muted()))
+    let row_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: RADIUS_SM,
+        corners: .Rounded,
+        bg: .Some(color_elevated()),
+    })
+
+    v.scroll("resp_headers", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+        match display_opt {
+            .Some(resp) => {
+                if resp.headers.len() == 0 {
+                    v.text("empty", "No response headers returned.", muted_st)
+                }
+                for i in 0..resp.headers.len() {
+                    let h = resp.headers[i]
+                    v.row_ix(i, ui.Box { h: .Hug, gap: 12.0, style: row_st }) { mut v =>
+                        v.text("name", h.name, key_st)
+                        v.text("value", h.value, val_st)
+                    }
+                }
+            },
+            .None => v.text("empty", "No response headers yet.", muted_st),
+        }
+    }
+}
+
+priv fn draw_saved_snapshots(state: AppState, mut v: ui.View<UiMsg>) {
+    let muted_st = v.style(style_text(font_ui_sm(), color_text_muted()))
+    let mono_muted_st = v.style(style_text(font_mono_tabular(), color_text_muted()))
+
+    v.scroll("saved_list", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+        let emitted: u64 = 0
+        for i in 0..state.saved_snapshots.len() {
+            let snap = state.saved_snapshots[i]
+            let is_selected = state.selected_snapshot_id is .Some(sid) && sid == snap.id
+            let row_st = v.style(ui.Style {
+                pad: ui.Insets.xy(12.0, 8.0),
+                radius: RADIUS_SM,
+                corners: .Rounded,
+                border_w: BORDER_W,
+                bg: .Some(if is_selected { color_active_tint() } else { color_elevated() }),
+                border: .Some(if is_selected { color_crimson() } else { color_border() }),
+            })
+            let name_st = v.style(style_text(font_ui_medium(), color_text_primary()))
+            let code_st = v.style(style_text(font_mono_tabular(), status_code_color(snap.status_code)))
+            v.row_ix(emitted, ui.Box { h: .Hug, gap: 12.0, align: .Center, style: row_st }) { mut v =>
+                v.text("code", "${snap.status_code}", code_st)
+                v.text("name", snap.name, name_st)
+                v.spacer("s", .Fill, .Fixed { pt: 1.0 })
+                v.text("ms", "${snap.duration_ms} ms", mono_muted_st)
+                v.text("ts", snap.timestamp, mono_muted_st)
+                v.on_click(.SelectSnapshot { snapshot_id: snap.id.clone() })
+            }
+            emitted += 1
+        }
+        if emitted == 0 {
+            v.text("empty", "No saved snapshots yet. Click 'Save Snapshot' in the top bar.", muted_st)
+        }
+    }
+}
+
+/// Renders the `#0A0A0B` Response Viewer (bottom pane of main split view).
+pub fn draw_response_viewer(state: AppState, mut v: ui.View<UiMsg>) {
+    let canvas_st = v.style(style_surface_sharp(color_canvas()))
+    let div_st = v.style(style_divider())
+    let display_opt = active_display_response(state)
+    let saved_count = state.saved_snapshots.len()
+
+    v.col("response_wrap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("split_divider", ui.Box { w: .Fill, h: .Fixed { pt: BORDER_W }, style: div_st })
+        v.decorative()
+        v.col("response_viewer", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(14.0), style: canvas_st }) { mut v =>
+            draw_status_line(display_opt, mut v)
+            v.col("tabs_wrap", ui.Box { h: .Hug }) { mut v =>
+                v.row("tabs", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                    draw_response_tab_item("tab_body", "Body", state.response_tab == .Body, .Body, mut v)
+                    draw_response_tab_item("tab_headers", "Headers", state.response_tab == .Headers, .Headers, mut v)
+                    draw_response_tab_item("tab_saved", "Saved ($saved_count)", state.response_tab == .Saved, .Saved, mut v)
+                }
+                v.rect("tabs_rule", ui.Box { w: .Fill, h: .Fixed { pt: BORDER_W }, style: div_st })
+                v.decorative()
+            }
+            match state.response_tab {
+                .Body => draw_response_body(display_opt, mut v),
+                .Headers => draw_response_headers(display_opt, mut v),
+                .Saved => draw_saved_snapshots(state, mut v),
+            }
+        }
+    }
+}

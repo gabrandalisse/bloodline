@@ -1,0 +1,157 @@
+/// Top bar (environment selector, `Edit Vars`, `Save Snapshot`) and `Edit Vars` modal overlay.
+namespace bloodline.ui
+
+priv fn draw_env_dropdown(state: AppState, mut v: ui.View<UiMsg>) {
+    let active_label = match active_environment(state) {
+        .Some(env) => env.name,
+        .None => "Select Env",
+    }
+    let trigger_st = v.style(style_secondary_button())
+    let menu_st = v.style(style_menu_panel())
+
+    v.stack("env_picker", ui.Box { w: .Fixed { pt: 148.0 }, h: .Fixed { pt: 32.0 } }) { mut v =>
+        v.button_box("trigger", active_label, .Fill, .Fixed { pt: 32.0 }, trigger_st, .ToggleEnvMenu)
+        if state.env_dropdown_open {
+            v.col("menu", ui.Box { w: .Fixed { pt: 148.0 }, h: .Hug, gap: 2.0, style: menu_st }) { mut v =>
+                for i in 0..state.environments.len() {
+                    let env = state.environments[i]
+                    let is_active = env.id == state.active_env_id
+                    let item_st = v.style(ui.Style {
+                        pad: ui.Insets.xy(10.0, 6.0),
+                        radius: RADIUS_SM,
+                        corners: .Rounded,
+                        bg: .Some(if is_active { color_active_tint() } else { ui.Color.clear() }),
+                        hover_bg: .Some(color_surface()),
+                        color: .Some(color_text_primary()),
+                        font: font_ui_sm(),
+                    })
+                    v.col_ix(i, ui.Box { h: .Hug }) { mut v =>
+                        v.button_box("item", env.name, .Fill, .Fixed { pt: 28.0 }, item_st, .SelectEnvironment { env_id: env.id.clone() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Renders the `#111113` top bar with breadcrumb, environment selector, `Edit Vars`, and `Save Snapshot`.
+pub fn draw_top_bar(state: AppState, mut v: ui.View<UiMsg>) {
+    let bar_st = v.style(style_surface_sharp(color_surface()))
+    let div_st = v.style(style_divider())
+    let crumb_muted_st = v.style(style_text(font_ui_sm(), color_text_muted()))
+    let crumb_active_st = v.style(style_text(font_ui_semibold(), color_text_primary()))
+    let sec_btn_st = v.style(style_secondary_button())
+
+    v.col("top_bar_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("top_bar", ui.Box { h: .Fixed { pt: TOP_BAR_H }, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: bar_st }) { mut v =>
+            v.text("crumb_col", state.collection.name, crumb_muted_st)
+            v.text("crumb_sep", "/", crumb_muted_st)
+            v.text("crumb_req", state.draft_request.name, crumb_active_st)
+            v.spacer("spacer", .Fill, .Fixed { pt: 1.0 })
+            draw_env_dropdown(state, mut v)
+            v.button_box("edit_vars", "Edit Vars", .Hug, .Fixed { pt: 32.0 }, sec_btn_st, .OpenVarsModal)
+            v.button_box("save_snapshot", "Save Snapshot", .Hug, .Fixed { pt: 32.0 }, sec_btn_st, .SaveSnapshot)
+        }
+        v.rect("top_bar_border", ui.Box { w: .Fill, h: .Fixed { pt: BORDER_W }, style: div_st })
+        v.decorative()
+    }
+}
+
+priv fn draw_var_row(key: str, value: str, ix: u64, mut v: ui.View<UiMsg>) {
+    let row_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: RADIUS_SM,
+        corners: .Rounded,
+        border_w: BORDER_W,
+        bg: .Some(color_canvas()),
+        border: .Some(color_border()),
+    })
+    let key_st = v.style(style_text(font_mono(), color_crimson()))
+    let val_st = v.style(style_text(font_mono(), color_text_primary()))
+    let rm_st = v.style(style_ghost_button(color_status_error()))
+
+    v.row_ix(ix, ui.Box { h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center, style: row_st }) { mut v =>
+        v.text("k", key, key_st)
+        v.text("val", value, val_st)
+        v.spacer("s", .Fill, .Fixed { pt: 1.0 })
+        v.button_box("rm", "Remove", .Hug, .Fixed { pt: 26.0 }, rm_st, .RemoveEnvVar { key: key.clone() })
+    }
+}
+
+/// Renders the centered `#18181B` environment variable editor modal when `state.vars_modal_open` is true.
+pub fn draw_vars_modal(state: AppState, mut v: ui.View<UiMsg>) {
+    if !state.vars_modal_open { return }
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(color_scrim()) })
+    let backdrop_st = v.style(ui.Style.plain().with_bg(ui.Color.clear()))
+    let panel_st = v.style(ui.Style {
+        overlay: true,
+        blocks_input: true,
+        pad: ui.Insets.all(18.0),
+        radius: RADIUS_MD,
+        corners: .Rounded,
+        border_w: BORDER_W,
+        bg: .Some(color_elevated()),
+        border: .Some(color_border()),
+    })
+    let title_st = v.style(style_text(font_ui_semibold(), color_text_primary()))
+    let muted_st = v.style(style_text(font_ui_sm(), color_text_muted()))
+    let input_st = v.style(style_input(font_mono()))
+    let primary_st = v.style(style_primary_button())
+    let ghost_st = v.style(style_ghost_button(color_text_muted()))
+    let env_name = match active_environment(state) {
+        .Some(env) => env.name,
+        .None => "None",
+    }
+
+    v.stack("vars_modal", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(.CloseVarsModal)
+        v.decorative()
+        v.col("center", ui.Box.fill()) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("middle", ui.Box { h: .Hug, justify: .Center }) { mut v =>
+                v.col("panel", ui.Box { w: .Fixed { pt: MODAL_W }, h: .Hug, gap: 12.0, style: panel_st }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, .CloseVarsModal)
+                    v.row("header", ui.Box { h: .Hug, align: .Center }) { mut v =>
+                        v.text("title", "Environment Variables", title_st)
+                        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                        v.text("env", env_name, muted_st)
+                        v.button_box("close", "Close", .Hug, .Fixed { pt: 28.0 }, ghost_st, .CloseVarsModal)
+                    }
+                    v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: 180.0 }, gap: 6.0 }) { mut v =>
+                        if active_environment(state) is .Some(env) {
+                            let keys = env.variables.keys_view()
+                            if keys.len() == 0 {
+                                v.text("empty", "No variables defined for this environment.", muted_st)
+                            }
+                            for i in 0..keys.len() {
+                                let k = keys[i]
+                                let val = env.variables.lookup_str(k) ?? ""
+                                draw_var_row(k, val, i, mut v)
+                            }
+                        }
+                    }
+                    v.row("add_row", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.field(
+                            "var_key",
+                            "key_name",
+                            state.new_var_key,
+                            ui.FieldSpec { w: .Fixed { pt: 160.0 }, h: .Fixed { pt: INPUT_H }, font: .Some(font_mono()), style: input_st },
+                            { move val => .SetNewVarKey { value: move val } },
+                        )
+                        v.field(
+                            "var_val",
+                            "value",
+                            state.new_var_value,
+                            ui.FieldSpec { w: .Fill, h: .Fixed { pt: INPUT_H }, font: .Some(font_mono()), style: input_st },
+                            { move val => .SetNewVarValue { value: move val } },
+                        )
+                        v.button_box("save_var", "Save", .Hug, .Fixed { pt: INPUT_H }, primary_st, .UpsertEnvVar)
+                    }
+                }
+            }
+            v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
+        }
+    }
+}

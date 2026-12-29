@@ -1,0 +1,240 @@
+/// Headless UI rendering tests and port-delegated dispatch tests for `packages/ui`.
+namespace bloodline.ui.tests
+
+priv struct UiMockHttpInner {
+    recorded_urls: Vec<str>,
+    next_response: bloodline.core.domain.HttpResponse,
+    next_error: Option<bloodline.core.application.HttpError>,
+}
+
+priv struct UiMockHttp {
+    priv inner: Shared<Mutex<UiMockHttpInner>>,
+}
+
+priv fn new_ui_http(
+    response: bloodline.core.domain.HttpResponse,
+    error: Option<bloodline.core.application.HttpError>,
+) -> UiMockHttp {
+    let st = UiMockHttpInner {
+        recorded_urls: [],
+        next_response: response.clone(),
+        next_error: error.clone(),
+    }
+    UiMockHttp { inner: Shared.new_mutex<UiMockHttpInner>(move st) }
+}
+
+priv fn close_ui_http(move h: UiMockHttp) {
+    let UiMockHttp { inner } = move h
+    Shared.release_mutex<UiMockHttpInner>(move inner)
+}
+
+priv fn recorded_url_count(h: UiMockHttp) -> u64 {
+    Shared.with_mutex<UiMockHttpInner, u64>(h.inner, { mut st: UiMockHttpInner =>
+        st.recorded_urls.len()
+    })
+}
+
+priv fn last_recorded_url(h: UiMockHttp) -> str {
+    Shared.with_mutex<UiMockHttpInner, str>(h.inner, { mut st: UiMockHttpInner =>
+        if st.recorded_urls.len() == 0 { "" }
+        else { st.recorded_urls[st.recorded_urls.len() - 1].clone() }
+    })
+}
+
+priv layer MockHttp(h: UiMockHttp): bloodline.core.application.HttpClient {
+    fn execute(request: bloodline.core.domain.Request) -> bloodline.core.domain.HttpResponse fails { bloodline.core.application.HttpError } {
+        let outcome = Shared.with_mutex<UiMockHttpInner, Result<bloodline.core.domain.HttpResponse, bloodline.core.application.HttpError>>(
+            h.inner,
+            { mut st: UiMockHttpInner =>
+                st.recorded_urls.push(request.url.clone())
+                match st.next_error {
+                    .Some(err) => .Err(err.clone()),
+                    .None => .Ok(st.next_response.clone()),
+                }
+            },
+        )
+        match outcome {
+            .Ok(resp) => resp,
+            .Err(err) => fail err,
+        }
+    }
+}
+
+priv struct UiMockStoreInner {
+    saved_snapshots: Vec<bloodline.core.domain.ResponseSnapshot>,
+    environments: Vec<bloodline.core.domain.Environment>,
+}
+
+priv struct UiMockStore {
+    priv inner: Shared<Mutex<UiMockStoreInner>>,
+}
+
+priv fn new_ui_store() -> UiMockStore {
+    let local = bloodline.core.domain.Environment.new("local", "Local")
+    local.variables.insert("base_url", "http://localhost:8080")
+    local.variables.insert("api_token", "tok_local")
+    let prod = bloodline.core.domain.Environment.new("prod", "Production")
+    prod.variables.insert("base_url", "https://api.example.com")
+    prod.variables.insert("api_token", "tok_prod")
+    let st = UiMockStoreInner {
+        saved_snapshots: [],
+        environments: [local, prod],
+    }
+    UiMockStore { inner: Shared.new_mutex<UiMockStoreInner>(move st) }
+}
+
+priv fn close_ui_store(move s: UiMockStore) {
+    let UiMockStore { inner } = move s
+    Shared.release_mutex<UiMockStoreInner>(move inner)
+}
+
+priv fn saved_snapshot_count(s: UiMockStore) -> u64 {
+    Shared.with_mutex<UiMockStoreInner, u64>(s.inner, { mut st: UiMockStoreInner =>
+        st.saved_snapshots.len()
+    })
+}
+
+priv layer MockStore(s: UiMockStore): bloodline.core.application.CollectionStore {
+    fn load_collection(collection_id: str) -> bloodline.core.domain.Collection fails { bloodline.core.application.StorageError } {
+        fail .NotFound { entity: "collection", id: collection_id.clone() }
+    }
+    fn save_collection(_collection: bloodline.core.domain.Collection) fails { bloodline.core.application.StorageError } {}
+    fn load_environment(_collection_id: str, env_id: str) -> bloodline.core.domain.Environment fails { bloodline.core.application.StorageError } {
+        let found = Shared.with_mutex<UiMockStoreInner, Option<bloodline.core.domain.Environment>>(
+            s.inner,
+            { mut st: UiMockStoreInner =>
+                for i in 0..st.environments.len() {
+                    if st.environments[i].id == env_id {
+                        return .Some(bloodline.ui.clone_environment(st.environments[i]))
+                    }
+                }
+                .None
+            },
+        )
+        let .Some(env) = found else { fail .NotFound { entity: "environment", id: env_id.clone() } }
+        env
+    }
+    fn save_environment(_collection_id: str, env: bloodline.core.domain.Environment) fails { bloodline.core.application.StorageError } {
+        Shared.with_mutex<UiMockStoreInner, ()>(s.inner, { mut st: UiMockStoreInner =>
+            for i in 0..st.environments.len() {
+                if st.environments[i].id == env.id {
+                    st.environments[i] = bloodline.ui.clone_environment(env)
+                    return
+                }
+            }
+            st.environments.push(bloodline.ui.clone_environment(env))
+        })
+    }
+    fn load_request(_collection_id: str, _folder_id: str, request_id: str) -> bloodline.core.domain.Request fails { bloodline.core.application.StorageError } {
+        fail .NotFound { entity: "request", id: request_id.clone() }
+    }
+    fn save_request(_collection_id: str, _folder_id: str, _request: bloodline.core.domain.Request) fails { bloodline.core.application.StorageError } {}
+    fn save_snapshot(_collection_id: str, _folder_id: str, snapshot: bloodline.core.domain.ResponseSnapshot) fails { bloodline.core.application.StorageError } {
+        Shared.with_mutex<UiMockStoreInner, ()>(s.inner, { mut st: UiMockStoreInner =>
+            st.saved_snapshots.push(snapshot.clone())
+        })
+    }
+    fn list_snapshots(_collection_id: str, _folder_id: str, request_id: str) -> Vec<bloodline.core.domain.ResponseSnapshot> fails { bloodline.core.application.StorageError } {
+        Shared.with_mutex<UiMockStoreInner, Vec<bloodline.core.domain.ResponseSnapshot>>(
+            s.inner,
+            { mut st: UiMockStoreInner =>
+                let out: Vec<bloodline.core.domain.ResponseSnapshot> = []
+                for i in 0..st.saved_snapshots.len() {
+                    if st.saved_snapshots[i].request_id == request_id {
+                        out.push(st.saved_snapshots[i].clone())
+                    }
+                }
+                out
+            },
+        )
+    }
+}
+
+priv layer MockClock: bloodline.core.application.Clock {
+    fn now_iso_utc() -> str { "2026-12-29T14:30:00Z" }
+}
+
+priv layer MockIds: bloodline.core.application.IdGenerator {
+    fn next_snapshot_id(request_id: str, timestamp_iso: str) -> str {
+        "${request_id}_${timestamp_iso.replace(":", "-")}"
+    }
+}
+
+priv fn make_ok_resp() -> bloodline.core.domain.HttpResponse {
+    bloodline.core.domain.HttpResponse {
+        status_code: 201,
+        status_text: "Created",
+        duration_ms: 19,
+        headers: [],
+        body: "{\"ok\":true}",
+    }
+}
+
+test "draws 3-pane demo preview state headlessly with all core regions" {
+    let scene = ui.Scene.open<bloodline.ui.UiMsg>(512, 1280.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let state = bloodline.ui.demo_preview_state()
+
+    let _ = scene.step_with(state, mut sh, text, bloodline.ui.draw)
+    let root = ui.key("bloodline_root")
+    assert scene.slab.v.decl.find(root) is .Some(_)
+    assert scene.slab.v.decl.find(root.child("shell").child("sidebar_wrap")) is .Some(_)
+    assert scene.slab.v.decl.find(root.child("shell").child("main_pane").child("top_bar_wrap")) is .Some(_)
+    assert scene.slab.v.decl.find(root.child("shell").child("main_pane").child("split_view").child("request_builder")) is .Some(_)
+    assert scene.slab.v.decl.find(root.child("shell").child("main_pane").child("split_view").child("response_wrap")) is .Some(_)
+}
+
+test "draws overlays, body editor, saved snapshots tab, and status banner headlessly" {
+    let scene = ui.Scene.open<bloodline.ui.UiMsg>(512, 1280.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let state = bloodline.ui.demo_preview_state()
+    state.request_tab = .Body
+    state.draft_request.body = bloodline.core.domain.RequestBody { mode: .Json, content: "{\"email\":\"{{email}}\"}" }
+    state.response_tab = .Saved
+    state.env_dropdown_open = true
+    state.method_dropdown_open = true
+    state.vars_modal_open = true
+    state.status_banner = .Some(bloodline.ui.StatusBanner { kind: .Warning, message: "CORS blocked request." })
+
+    let _ = scene.step_with(state, mut sh, text, bloodline.ui.draw)
+    let root = ui.key("bloodline_root")
+    assert scene.slab.v.decl.find(root.child("vars_modal")) is .Some(_)
+    assert scene.slab.v.decl.find(root.child("shell").child("main_pane").child("status_banner")) is .Some(_)
+}
+
+test "handle_msg delegates send, missing var, CORS warning, snapshot, and env switch via ports" {
+    let http = new_ui_http(make_ok_resp(), .None)
+    defer close_ui_http(move http)
+    let store = new_ui_store()
+    defer close_ui_store(move store)
+    let state = bloodline.ui.demo_preview_state()
+
+    provide { MockHttp(http), MockStore(store), MockClock, MockIds } {
+        bloodline.ui.handle_msg(mut state, .SendRequest)
+        assert recorded_url_count(http) == 1
+        assert last_recorded_url(http) == "http://localhost:8080/health"
+        assert state.last_response is .Some(resp) && resp.status_code == 201
+
+        bloodline.ui.handle_msg(mut state, .SaveSnapshot)
+        assert saved_snapshot_count(store) == 1
+        assert state.saved_snapshots.len() == 2
+
+        bloodline.ui.handle_msg(mut state, .SelectEnvironment { env_id: "prod" })
+        assert state.active_env_id == "prod"
+
+        bloodline.ui.handle_msg(mut state, .SetUrl { value: "{{undefined_host}}/health" })
+        bloodline.ui.handle_msg(mut state, .SendRequest)
+        assert recorded_url_count(http) == 1
+        assert state.status_banner is .Some(banner) && banner.kind == .Error
+    }
+
+    let cors_http = new_ui_http(make_ok_resp(), .Some(.CorsBlocked { url: "https://api.example.com/health" }))
+    defer close_ui_http(move cors_http)
+    let cors_state = bloodline.ui.demo_preview_state()
+    provide { MockHttp(cors_http), MockStore(store), MockClock, MockIds } {
+        bloodline.ui.handle_msg(mut cors_state, .SendRequest)
+        assert cors_state.status_banner is .Some(banner) && banner.kind == .Warning
+    }
+}

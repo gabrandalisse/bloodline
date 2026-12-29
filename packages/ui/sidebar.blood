@@ -1,0 +1,126 @@
+/// Left sidebar: minimalist `BLOODLINE` brand mark, quick actions, and collapsible request tree.
+namespace bloodline.ui
+
+priv fn draw_brand_header(mut v: ui.View<UiMsg>) {
+    let dot_st = v.style(ui.Style.plain().with_bg(color_crimson()).with_radius(2.0).with_corners(.Rounded))
+    let brand_st = v.style(style_text(font_brand(), color_text_primary()))
+    let sub_st = v.style(style_text(font_mono_bold(), color_text_muted()))
+    v.row("brand", ui.Box { h: .Fixed { pt: TOP_BAR_H }, gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        v.rect("mark", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot_st })
+        v.decorative()
+        v.text("wordmark", "BLOODLINE", brand_st)
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        v.text("ver", "v0.1", sub_st)
+    }
+}
+
+priv fn draw_sidebar_actions(state: AppState, mut v: ui.View<UiMsg>) {
+    let btn_st = v.style(style_secondary_button())
+    let target_folder = if state.active_folder_id.is_empty() && state.collection.folders.len() > 0 {
+        state.collection.folders[0].id.clone()
+    } else {
+        state.active_folder_id.clone()
+    }
+    v.col("actions", ui.Box { gap: 6.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        v.button_box("new_col", "+ New Collection", .Fill, .Fixed { pt: 30.0 }, btn_st, .NewCollection)
+        v.button_box("new_req", "+ New Request", .Fill, .Fixed { pt: 30.0 }, btn_st, .NewRequest { folder_id: target_folder })
+    }
+}
+
+priv fn draw_request_row(
+    state: AppState,
+    folder_id: str,
+    req: bloodline.core.domain.Request,
+    ix: u64,
+    mut v: ui.View<UiMsg>,
+) {
+    let is_active = state.active_folder_id == folder_id && state.active_request_id == req.id
+    let row_bg = if is_active { color_active_tint() } else { ui.Color.clear() }
+    let row_st = v.style(ui.Style {
+        bg: .Some(row_bg),
+        hover_bg: .Some(if is_active { color_active_tint() } else { color_elevated() }),
+        corners: .Sharp,
+    })
+    let bar_color = if is_active { color_crimson() } else { ui.Color.clear() }
+    let bar_st = v.style(ui.Style.plain().with_bg(bar_color).with_corners(.Sharp))
+    let method_st = v.style(style_text(font_mono_bold(), method_color(req.method)))
+    let name_color = if is_active { color_text_primary() } else { color_text_muted() }
+    let name_st = v.style(style_text(font_ui_sm(), name_color))
+    let method_label = bloodline.core.domain.HttpMethod.as_str(req.method)
+
+    v.row_ix(ix, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, style: row_st }) { mut v =>
+        v.rect("active_bar", ui.Box { w: .Fixed { pt: ACTIVE_BAR_W }, h: .Fill, style: bar_st })
+        v.decorative()
+        v.row("inner", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.text("method", method_label, method_st)
+            v.text("name", req.name, name_st)
+        }
+        v.on_click(.SelectRequest { folder_id: folder_id.clone(), request_id: req.id.clone() })
+    }
+}
+
+priv fn draw_folder_section(
+    state: AppState,
+    folder: bloodline.core.domain.Folder,
+    folder_ix: u64,
+    mut v: ui.View<UiMsg>,
+) {
+    let collapsed = is_folder_collapsed(state, folder.id)
+    let arrow = if collapsed { ">" } else { "v" }
+    let header_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        corners: .Sharp,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(color_elevated()),
+        color: .Some(color_text_muted()),
+        font: font_ui_medium(),
+    })
+    let arrow_st = v.style(style_text(font_mono_bold(), color_text_muted()))
+    let label_st = v.style(style_text(font_ui_medium(), color_text_primary()))
+
+    v.col_ix(folder_ix, ui.Box { gap: 1.0 }) { mut v =>
+        v.row("folder_header", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, style: header_st }) { mut v =>
+            v.text("arrow", arrow, arrow_st)
+            v.text("title", folder.name, label_st)
+            v.on_click(.ToggleFolder { folder_id: folder.id.clone() })
+        }
+        if !collapsed {
+            let emitted: u64 = 0
+            for r in 0..state.requests.len() {
+                let item = state.requests[r]
+                if item.folder_id == folder.id {
+                    draw_request_row(state, folder.id, item.request, emitted, mut v)
+                    emitted += 1
+                }
+            }
+        }
+    }
+}
+
+/// Renders the fixed-width `#111113` sidebar pane with a `1px` right border.
+pub fn draw_sidebar(state: AppState, mut v: ui.View<UiMsg>) {
+    let panel_st = v.style(style_surface_sharp(color_surface()))
+    let div_st = v.style(style_divider())
+    let col_label_st = v.style(style_text(font_mono_bold(), color_text_muted()))
+
+    v.row("sidebar_wrap", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fill, h: .Fill, style: panel_st }) { mut v =>
+            draw_brand_header(mut v)
+            v.rect("brand_div", ui.Box { w: .Fill, h: .Fixed { pt: BORDER_W }, style: div_st })
+            v.decorative()
+            draw_sidebar_actions(state, mut v)
+            v.rect("actions_div", ui.Box { w: .Fill, h: .Fixed { pt: BORDER_W }, style: div_st })
+            v.decorative()
+            v.row("col_title", ui.Box { pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                v.text("name", state.collection.name, col_label_st)
+            }
+            v.scroll("tree", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+                for i in 0..state.collection.folders.len() {
+                    draw_folder_section(state, state.collection.folders[i], i, mut v)
+                }
+            }
+        }
+        v.rect("sidebar_border", ui.Box { w: .Fixed { pt: BORDER_W }, h: .Fill, style: div_st })
+        v.decorative()
+    }
+}

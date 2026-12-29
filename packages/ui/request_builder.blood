@@ -1,0 +1,229 @@
+/// Main top pane: Request Builder (method dropdown, monospace URL with `{{var}}` tokens, Send, Headers/Body tabs).
+namespace bloodline.ui
+
+priv struct VarToken {
+    name: str,
+    resolved: bool,
+}
+
+/// Scans `url` for `{{var}}` tokens for visual highlighting only (never mutates or fails).
+priv fn extract_url_tokens(url: str, env_opt: Option<bloodline.core.domain.Environment>) -> Vec<VarToken> {
+    let tokens: Vec<VarToken> = []
+    let total = url.len()
+    loop (cursor: u64 = 0) {
+        if cursor >= total { break tokens }
+        let open_res = try url.find_from("{{", cursor)
+        let .Ok(open_idx) = open_res else { break tokens }
+        let start = open_idx + 2
+        let close_res = try url.find_from("}}", start)
+        let .Ok(close_idx) = close_res else { break tokens }
+        let name = url[start..close_idx].trim()
+        if !name.is_empty() {
+            let resolved = match env_opt {
+                .Some(env) => env.variables.contains_str(name),
+                .None => false,
+            }
+            tokens.push(VarToken { name, resolved })
+        }
+        continue(close_idx + 2)
+    }
+}
+
+priv fn draw_method_picker(state: AppState, mut v: ui.View<UiMsg>) {
+    let active_method = state.draft_request.method
+    let active_label = bloodline.core.domain.HttpMethod.as_str(active_method)
+    let trigger_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0),
+        radius: RADIUS_SM,
+        corners: .Rounded,
+        border_w: BORDER_W,
+        bg: .Some(color_elevated()),
+        hover_bg: .Some(color_surface()),
+        border: .Some(color_border()),
+        hover_border: .Some(color_border_focus()),
+        color: .Some(method_color(active_method)),
+        font: font_mono_bold(),
+    })
+    let menu_st = v.style(style_menu_panel())
+    let methods: [bloodline.core.domain.HttpMethod; 5] = [.Get, .Post, .Put, .Patch, .Delete]
+
+    v.stack("method_picker", ui.Box { w: .Fixed { pt: METHOD_W }, h: .Fixed { pt: INPUT_H } }) { mut v =>
+        v.button_box("trigger", active_label, .Fill, .Fixed { pt: INPUT_H }, trigger_st, .ToggleMethodMenu)
+        if state.method_dropdown_open {
+            v.col("menu", ui.Box { w: .Fixed { pt: METHOD_W }, h: .Hug, gap: 2.0, style: menu_st }) { mut v =>
+                for i in 0..5 {
+                    let m = methods[i]
+                    let label = bloodline.core.domain.HttpMethod.as_str(m)
+                    let item_st = v.style(ui.Style {
+                        pad: ui.Insets.xy(10.0, 6.0),
+                        radius: RADIUS_SM,
+                        corners: .Rounded,
+                        bg: .Some(if m == active_method { color_active_tint() } else { ui.Color.clear() }),
+                        hover_bg: .Some(color_surface()),
+                        color: .Some(method_color(m)),
+                        font: font_mono_bold(),
+                    })
+                    v.col_ix(i, ui.Box { h: .Hug }) { mut v =>
+                        v.button_box("item", label, .Fill, .Fixed { pt: 26.0 }, item_st, .SetMethod { method: m })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_var_highlight_bar(state: AppState, mut v: ui.View<UiMsg>) {
+    let tokens = extract_url_tokens(state.draft_request.url, active_environment(state))
+    if tokens.len() == 0 { return }
+    let hint_st = v.style(style_text(font_ui_sm(), color_text_muted()))
+
+    v.row("var_highlights", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.text("label", "Vars:", hint_st)
+        for i in 0..tokens.len() {
+            let tok = tokens[i]
+            let badge_bg = if tok.resolved { color_active_tint() } else { color_elevated() }
+            let badge_border = if tok.resolved { color_crimson() } else { color_status_warn() }
+            let badge_fg = if tok.resolved { color_crimson() } else { color_status_warn() }
+            let pill_st = v.style(ui.Style {
+                pad: ui.Insets.xy(6.0, 2.0),
+                radius: RADIUS_SM,
+                corners: .Rounded,
+                border_w: BORDER_W,
+                bg: .Some(badge_bg),
+                border: .Some(badge_border),
+                color: .Some(badge_fg),
+                font: font_mono_bold(),
+            })
+            let text = if tok.resolved { "{{${tok.name}}}" } else { "{{${tok.name}}} missing" }
+            v.row_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.text("tok", text, pill_st)
+            }
+        }
+    }
+}
+
+priv fn draw_request_tab_item(label: str, active: bool, tab: RequestTab, mut v: ui.View<UiMsg>) {
+    let btn_st = v.style(style_tab_button(active))
+    let bar_st = v.style(ui.Style.plain().with_bg(if active { color_crimson() } else { ui.Color.clear() }).with_corners(.Sharp))
+    v.col(label, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.button_box("btn", label, .Hug, .Fixed { pt: 30.0 }, btn_st, .SelectRequestTab { tab })
+        v.rect("indicator", ui.Box { w: .Fill, h: .Fixed { pt: ACTIVE_BAR_W }, style: bar_st })
+        v.decorative()
+    }
+}
+
+priv fn draw_headers_editor(state: AppState, mut v: ui.View<UiMsg>) {
+    let input_st = v.style(style_input(font_mono()))
+    let sec_st = v.style(style_secondary_button())
+    let rm_st = v.style(style_ghost_button(color_status_error()))
+    let muted_st = v.style(style_text(font_ui_sm(), color_text_muted()))
+
+    v.col("headers_tab", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        v.scroll("header_rows", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            if state.draft_request.headers.len() == 0 {
+                v.text("empty", "No headers configured.", muted_st)
+            }
+            for i in 0..state.draft_request.headers.len() {
+                let h = state.draft_request.headers[i]
+                let toggle_label = if h.enabled { "ON" } else { "OFF" }
+                let toggle_ink = if h.enabled { color_status_ok() } else { color_text_muted() }
+                let toggle_st = v.style(style_ghost_button(toggle_ink))
+                v.row_ix(i, ui.Box { h: .Fixed { pt: INPUT_H }, gap: 8.0, align: .Center }) { mut v =>
+                    v.button_box("toggle", toggle_label, .Fixed { pt: 46.0 }, .Fixed { pt: 30.0 }, toggle_st, .ToggleHeader { index: i })
+                    v.field(
+                        "name",
+                        "Header name",
+                        h.name,
+                        ui.FieldSpec { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: INPUT_H }, font: .Some(font_mono()), style: input_st },
+                        { move val => .SetHeaderName { index: i, value: move val } },
+                    )
+                    v.field(
+                        "value",
+                        "Header value ({{var}})",
+                        h.value,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: INPUT_H }, font: .Some(font_mono()), style: input_st },
+                        { move val => .SetHeaderValue { index: i, value: move val } },
+                    )
+                    v.button_box("remove", "Remove", .Hug, .Fixed { pt: 30.0 }, rm_st, .RemoveHeader { index: i })
+                }
+            }
+        }
+        v.row("add_wrap", ui.Box { h: .Hug }) { mut v =>
+            v.button_box("add_header", "+ Add Header", .Hug, .Fixed { pt: 30.0 }, sec_st, .AddHeader)
+        }
+    }
+}
+
+priv fn draw_body_mode_button(label: str, active: bool, mode: bloodline.core.domain.BodyMode, mut v: ui.View<UiMsg>) {
+    let btn_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 5.0),
+        radius: RADIUS_SM,
+        corners: .Rounded,
+        border_w: BORDER_W,
+        bg: .Some(if active { color_active_tint() } else { color_elevated() }),
+        border: .Some(if active { color_crimson() } else { color_border() }),
+        color: .Some(if active { color_crimson() } else { color_text_muted() }),
+        font: font_mono_bold(),
+    })
+    v.button_box(label, label, .Hug, .Fixed { pt: 26.0 }, btn_st, .SetBodyMode { mode })
+}
+
+priv fn draw_body_editor(state: AppState, mut v: ui.View<UiMsg>) {
+    let mode = state.draft_request.body.mode
+    let input_st = v.style(style_input(font_mono()))
+    let muted_st = v.style(style_text(font_ui_sm(), color_text_muted()))
+
+    v.col("body_tab", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        v.row("modes", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            draw_body_mode_button("None", mode == .None, .None, mut v)
+            draw_body_mode_button("JSON", mode == .Json, .Json, mut v)
+            draw_body_mode_button("Raw", mode == .Raw, .Raw, mut v)
+        }
+        if mode is .None {
+            v.text("empty", "This request sends no body payload.", muted_st)
+        } else {
+            v.field(
+                "body_content",
+                "Enter request body (supports {{var_name}})",
+                state.draft_request.body.content,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 140.0 }, font: .Some(font_mono()), style: input_st },
+                { move val => .SetBodyContent { value: move val } },
+            )
+        }
+    }
+}
+
+/// Renders the `#0A0A0B` Request Builder (top pane of main split view).
+pub fn draw_request_builder(state: AppState, mut v: ui.View<UiMsg>) {
+    let canvas_st = v.style(style_surface_sharp(color_canvas()))
+    let input_st = v.style(style_input(font_mono()))
+    let send_st = v.style(style_primary_button())
+    let div_st = v.style(style_divider())
+
+    v.col("request_builder", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(14.0), style: canvas_st }) { mut v =>
+        v.row("request_line", ui.Box { h: .Fixed { pt: INPUT_H }, gap: 8.0, align: .Center }) { mut v =>
+            draw_method_picker(state, mut v)
+            v.field(
+                "url_input",
+                "{{base_url}}/path",
+                state.draft_request.url,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: INPUT_H }, font: .Some(font_mono()), style: input_st },
+                { move val => .SetUrl { value: move val } },
+            )
+            v.button_box("send_btn", "Send", .Fixed { pt: 88.0 }, .Fixed { pt: INPUT_H }, send_st, .SendRequest)
+        }
+        draw_var_highlight_bar(state, mut v)
+        v.col("tabs_wrap", ui.Box { h: .Hug }) { mut v =>
+            v.row("tabs", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                draw_request_tab_item("Headers", state.request_tab == .Headers, .Headers, mut v)
+                draw_request_tab_item("Body", state.request_tab == .Body, .Body, mut v)
+            }
+            v.rect("tabs_rule", ui.Box { w: .Fill, h: .Fixed { pt: BORDER_W }, style: div_st })
+            v.decorative()
+        }
+        match state.request_tab {
+            .Headers => draw_headers_editor(state, mut v),
+            .Body => draw_body_editor(state, mut v),
+        }
+    }
+}

@@ -1,0 +1,225 @@
+/// Bloodline dark-first (Black & Crimson) design tokens and reusable `ui.Style` builders.
+/// All hex values, typography slots, borders, and radii match `AGENTS.md` Section 7.
+namespace bloodline.ui
+
+pub const RADIUS_SM: f32 = 4.0
+pub const RADIUS_MD: f32 = 6.0
+pub const BORDER_W: f32 = 1.0
+pub const ACTIVE_BAR_W: f32 = 2.0
+pub const SIDEBAR_W: f32 = 248.0
+pub const TOP_BAR_H: f32 = 48.0
+pub const INPUT_H: f32 = 34.0
+pub const MODAL_W: f32 = 520.0
+pub const METHOD_W: f32 = 88.0
+
+pub const HEX_CANVAS: u32 = 0x0A0A0Bu32
+pub const HEX_SURFACE: u32 = 0x111113u32
+pub const HEX_ELEVATED: u32 = 0x18181Bu32
+pub const HEX_BORDER: u32 = 0x27272Au32
+pub const HEX_BORDER_FOCUS: u32 = 0x3F3F46u32
+pub const HEX_CRIMSON: u32 = 0xE11D48u32
+pub const HEX_CRIMSON_HOVER: u32 = 0xBE123Cu32
+pub const HEX_TEXT_PRIMARY: u32 = 0xF4F4F5u32
+pub const HEX_TEXT_MUTED: u32 = 0xA1A1AAu32
+
+pub const HEX_METHOD_GET: u32 = 0x4ADE80u32
+pub const HEX_METHOD_POST: u32 = 0xE11D48u32
+pub const HEX_METHOD_PUT: u32 = 0xFBBF24u32
+pub const HEX_METHOD_PATCH: u32 = 0xFB923Cu32
+pub const HEX_METHOD_DELETE: u32 = 0xF87171u32
+
+pub const HEX_STATUS_OK: u32 = 0x4ADE80u32
+pub const HEX_STATUS_WARN: u32 = 0xFBBF24u32
+pub const HEX_STATUS_ERROR: u32 = 0xF87171u32
+
+@budget(max_heap_allocs: 0)
+pub fn color_canvas() -> ui.Color { ui.Color.from_rgb(HEX_CANVAS, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_surface() -> ui.Color { ui.Color.from_rgb(HEX_SURFACE, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_elevated() -> ui.Color { ui.Color.from_rgb(HEX_ELEVATED, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_border() -> ui.Color { ui.Color.from_rgb(HEX_BORDER, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_border_focus() -> ui.Color { ui.Color.from_rgb(HEX_BORDER_FOCUS, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_crimson() -> ui.Color { ui.Color.from_rgb(HEX_CRIMSON, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_crimson_hover() -> ui.Color { ui.Color.from_rgb(HEX_CRIMSON_HOVER, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_active_tint() -> ui.Color { ui.Color.srgb(0xE1u8, 0x1Du8, 0x48u8, 0.12) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_text_primary() -> ui.Color { ui.Color.from_rgb(HEX_TEXT_PRIMARY, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_text_muted() -> ui.Color { ui.Color.from_rgb(HEX_TEXT_MUTED, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_status_ok() -> ui.Color { ui.Color.from_rgb(HEX_STATUS_OK, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_status_warn() -> ui.Color { ui.Color.from_rgb(HEX_STATUS_WARN, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_status_error() -> ui.Color { ui.Color.from_rgb(HEX_STATUS_ERROR, 1.0) }
+
+@budget(max_heap_allocs: 0)
+pub fn color_scrim() -> ui.Color { ui.Color.srgb(0u8, 0u8, 0u8, 0.64) }
+
+/// Restrained bold monospace color assigned to each MVP HTTP method.
+@budget(max_heap_allocs: 0)
+pub fn method_color(method: bloodline.core.domain.HttpMethod) -> ui.Color {
+    match method {
+        .Get => ui.Color.from_rgb(HEX_METHOD_GET, 1.0),
+        .Post => ui.Color.from_rgb(HEX_METHOD_POST, 1.0),
+        .Put => ui.Color.from_rgb(HEX_METHOD_PUT, 1.0),
+        .Patch => ui.Color.from_rgb(HEX_METHOD_PATCH, 1.0),
+        .Delete => ui.Color.from_rgb(HEX_METHOD_DELETE, 1.0),
+    }
+}
+
+/// Color for HTTP status codes (2xx ok, 3xx muted/primary, 4xx warn, 5xx error).
+@budget(max_heap_allocs: 0)
+pub fn status_code_color(code: u64) -> ui.Color {
+    if code >= 200 && code < 300 { color_status_ok() }
+    else if code >= 400 && code < 500 { color_status_warn() }
+    else if code >= 500 { color_status_error() }
+    else { color_text_primary() }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn font_brand() -> ui.Font { ui.Font.sized(12.0, ui.FACE_BOLD) }
+
+@budget(max_heap_allocs: 0)
+pub fn font_ui() -> ui.Font { ui.Font.sized(13.0, ui.FACE_REGULAR) }
+
+@budget(max_heap_allocs: 0)
+pub fn font_ui_sm() -> ui.Font { ui.Font.sized(12.0, ui.FACE_REGULAR) }
+
+@budget(max_heap_allocs: 0)
+pub fn font_ui_medium() -> ui.Font { ui.Font.sized(12.0, ui.FACE_MEDIUM) }
+
+@budget(max_heap_allocs: 0)
+pub fn font_ui_semibold() -> ui.Font { ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }
+
+@budget(max_heap_allocs: 0)
+pub fn font_mono() -> ui.Font { ui.Font.sized(12.5, ui.FACE_MONO) }
+
+@budget(max_heap_allocs: 0)
+pub fn font_mono_bold() -> ui.Font { ui.Font.sized(11.0, ui.FACE_MONO) }
+
+@budget(max_heap_allocs: 0)
+pub fn font_mono_tabular() -> ui.Font { ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) }
+
+@budget(max_heap_allocs: 0)
+pub fn style_surface_sharp(bg: ui.Color) -> ui.Style {
+    ui.Style.plain().with_bg(bg).with_corners(.Sharp)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn style_divider() -> ui.Style {
+    ui.Style.plain().with_bg(color_border()).with_corners(.Sharp)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn style_input(font: ui.Font) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0),
+        radius: RADIUS_SM,
+        corners: .Rounded,
+        border_w: BORDER_W,
+        bg: .Some(color_elevated()),
+        border: .Some(color_border()),
+        hover_border: .Some(color_border_focus()),
+        pressed_border: .Some(color_border_focus()),
+        color: .Some(color_text_primary()),
+        caret_ink: .Some(color_crimson()),
+        font,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn style_primary_button() -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(16.0, 7.0),
+        radius: RADIUS_SM,
+        corners: .Rounded,
+        bg: .Some(color_crimson()),
+        hover_bg: .Some(color_crimson_hover()),
+        pressed_bg: .Some(color_crimson_hover()),
+        color: .Some(color_text_primary()),
+        font: font_ui_semibold(),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn style_secondary_button() -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: RADIUS_SM,
+        corners: .Rounded,
+        border_w: BORDER_W,
+        bg: .Some(color_elevated()),
+        hover_bg: .Some(color_surface()),
+        pressed_bg: .Some(color_surface()),
+        border: .Some(color_border()),
+        hover_border: .Some(color_border_focus()),
+        pressed_border: .Some(color_border_focus()),
+        color: .Some(color_text_primary()),
+        font: font_ui_medium(),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn style_ghost_button(ink: ui.Color) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(8.0, 5.0),
+        radius: RADIUS_SM,
+        corners: .Rounded,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(color_elevated()),
+        pressed_bg: .Some(color_elevated()),
+        color: .Some(ink),
+        font: font_ui_medium(),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn style_tab_button(active: bool) -> ui.Style {
+    let ink = if active { color_text_primary() } else { color_text_muted() }
+    ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0),
+        corners: .Sharp,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(color_elevated()),
+        color: .Some(ink),
+        font: font_ui_medium(),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn style_menu_panel() -> ui.Style {
+    ui.Style {
+        overlay: true,
+        blocks_input: true,
+        pad: ui.Insets.all(4.0),
+        radius: RADIUS_MD,
+        corners: .Rounded,
+        border_w: BORDER_W,
+        bg: .Some(color_elevated()),
+        border: .Some(color_border()),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn style_text(font: ui.Font, color: ui.Color) -> ui.Style {
+    ui.Style.plain().with_font(font).with_color(color)
+}

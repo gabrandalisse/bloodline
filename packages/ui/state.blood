@@ -1,0 +1,256 @@
+/// Presentation state, message contract, and `examples/demo-api/` preview fixture for `packages/ui`.
+namespace bloodline.ui
+
+/// Active tab inside the Request Builder pane.
+@derive(Copy, std.Eq, std.Show)
+pub enum RequestTab {
+    Headers,
+    Body,
+}
+
+/// Active tab inside the Response Viewer pane.
+@derive(Copy, std.Eq, std.Show)
+pub enum ResponseTab {
+    Body,
+    Headers,
+    Saved,
+}
+
+/// Severity level for the non-blocking status banner below the top bar.
+@derive(Copy, std.Eq, std.Show)
+pub enum BannerKind {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Non-blocking feedback banner (e.g. validation error, missing variable, CORS warning, save confirmation).
+@derive(std.Eq, std.Show)
+pub struct StatusBanner {
+    pub kind: BannerKind,
+    pub message: str,
+}
+
+/// Associates a saved `Request` with its parent folder ID in the UI tree.
+@derive(std.Eq, std.Show)
+pub struct FolderRequestItem {
+    pub folder_id: str,
+    pub request: bloodline.core.domain.Request,
+}
+
+/// Root presentation state owned by the app shell and rendered purely by `draw`.
+pub struct AppState {
+    pub collection: bloodline.core.domain.Collection,
+    pub environments: Vec<bloodline.core.domain.Environment>,
+    pub active_env_id: str,
+    pub requests: Vec<FolderRequestItem>,
+    pub active_folder_id: str,
+    pub active_request_id: str,
+    pub draft_request: bloodline.core.domain.Request,
+    pub collapsed_folders: Set<str>,
+    pub request_tab: RequestTab = .Headers,
+    pub response_tab: ResponseTab = .Body,
+    pub last_response: Option<bloodline.core.domain.HttpResponse> = .None,
+    pub saved_snapshots: Vec<bloodline.core.domain.ResponseSnapshot>,
+    pub selected_snapshot_id: Option<str> = .None,
+    pub env_dropdown_open: bool = false,
+    pub method_dropdown_open: bool = false,
+    pub vars_modal_open: bool = false,
+    pub new_var_key: str = "",
+    pub new_var_value: str = "",
+    pub status_banner: Option<StatusBanner> = .None,
+}
+
+/// Messages emitted by UI controls and handled by `handle_msg`.
+pub enum UiMsg {
+    ToggleFolder { folder_id: str },
+    SelectRequest { folder_id: str, request_id: str },
+    NewCollection,
+    NewRequest { folder_id: str },
+
+    ToggleEnvMenu,
+    SelectEnvironment { env_id: str },
+    OpenVarsModal,
+    CloseVarsModal,
+    SetNewVarKey { value: str },
+    SetNewVarValue { value: str },
+    UpsertEnvVar,
+    RemoveEnvVar { key: str },
+    SaveSnapshot,
+
+    ToggleMethodMenu,
+    SetMethod { method: bloodline.core.domain.HttpMethod },
+    SetUrl { value: str },
+    SelectRequestTab { tab: RequestTab },
+    AddHeader,
+    ToggleHeader { index: u64 },
+    SetHeaderName { index: u64, value: str },
+    SetHeaderValue { index: u64, value: str },
+    RemoveHeader { index: u64 },
+    SetBodyMode { mode: bloodline.core.domain.BodyMode },
+    SetBodyContent { value: str },
+    SendRequest,
+
+    SelectResponseTab { tab: ResponseTab },
+    SelectSnapshot { snapshot_id: str },
+    DismissBanner,
+}
+
+/// Deep-copies an `Environment` without assuming `std.Map` derives `Clone` across callers.
+pub fn clone_environment(env: bloodline.core.domain.Environment) -> bloodline.core.domain.Environment {
+    let copy = bloodline.core.domain.Environment.new(env.id, env.name)
+    let keys = env.variables.keys_view()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if env.variables.lookup_str(key) is .Some(val) {
+            copy.variables.insert(key.clone(), val)
+        }
+    }
+    copy
+}
+
+/// Returns a cloned copy of the currently active `Environment`, if found.
+pub fn active_environment(state: AppState) -> Option<bloodline.core.domain.Environment> {
+    for i in 0..state.environments.len() {
+        if state.environments[i].id == state.active_env_id {
+            return .Some(clone_environment(state.environments[i]))
+        }
+    }
+    .None
+}
+
+/// Returns the active snapshot selected in the `Saved` tab, if any.
+pub fn selected_snapshot(state: AppState) -> Option<bloodline.core.domain.ResponseSnapshot> {
+    let .Some(target_id) = state.selected_snapshot_id else { return .None }
+    for i in 0..state.saved_snapshots.len() {
+        if state.saved_snapshots[i].id == target_id {
+            return .Some(state.saved_snapshots[i].clone())
+        }
+    }
+    .None
+}
+
+/// Returns whether the sidebar folder is collapsed.
+pub fn is_folder_collapsed(state: AppState, folder_id: str) -> bool {
+    state.collapsed_folders.contains(folder_id)
+}
+
+/// Finds a request entry by `(folder_id, request_id)` inside `state.requests`.
+pub fn find_request(
+    state: AppState,
+    folder_id: str,
+    request_id: str,
+) -> Option<bloodline.core.domain.Request> {
+    for i in 0..state.requests.len() {
+        let item = state.requests[i]
+        if item.folder_id == folder_id && item.request.id == request_id {
+            return .Some(item.request.clone())
+        }
+    }
+    .None
+}
+
+/// Counts saved snapshots belonging to the active request.
+pub fn active_request_snapshot_count(state: AppState) -> u64 {
+    let count: u64 = 0
+    for i in 0..state.saved_snapshots.len() {
+        if state.saved_snapshots[i].request_id == state.active_request_id {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Builds an in-memory preview `AppState` populated with `examples/demo-api/` fixture data.
+pub fn demo_preview_state() -> AppState {
+    let local = bloodline.core.domain.Environment.new("local", "Local")
+    local.variables.insert("base_url", "http://localhost:8080")
+    local.variables.insert("api_token", "dev-local-token-change-me")
+    local.variables.insert("email", "dev@example.com")
+
+    let prod = bloodline.core.domain.Environment.new("prod", "Production")
+    prod.variables.insert("base_url", "https://api.example.com")
+    prod.variables.insert("api_token", "replace-with-prod-token")
+    prod.variables.insert("email", "ops@example.com")
+
+    let health_req = bloodline.core.domain.Request {
+        id: "health",
+        name: "Health Check",
+        method: .Get,
+        url: "{{base_url}}/health",
+        headers: [
+            bloodline.core.domain.Header { name: "Accept", value: "application/json", enabled: true },
+            bloodline.core.domain.Header { name: "Authorization", value: "Bearer {{api_token}}", enabled: true },
+        ],
+        body: bloodline.core.domain.RequestBody.empty(),
+    }
+
+    let login_req = bloodline.core.domain.Request {
+        id: "login",
+        name: "Login",
+        method: .Post,
+        url: "{{base_url}}/auth/login",
+        headers: [
+            bloodline.core.domain.Header { name: "Content-Type", value: "application/json", enabled: true },
+            bloodline.core.domain.Header { name: "Accept", value: "application/json", enabled: true },
+        ],
+        body: bloodline.core.domain.RequestBody {
+            mode: .Json,
+            content: "{\n  \"email\": \"{{email}}\",\n  \"password\": \"demo-password\"\n}",
+        },
+    }
+
+    let collection = bloodline.core.domain.Collection {
+        id: "demo-api",
+        name: "Demo API",
+        version: "0.1.0",
+        description: "Sample Bloodline collection demonstrating environments, {{variable}} interpolation, and saved response snapshots.",
+        folders: [
+            bloodline.core.domain.Folder {
+                id: "auth",
+                name: "Auth",
+                description: "Service health check and authentication endpoints.",
+                requests: ["health", "login"],
+            },
+        ],
+    }
+
+    let sample_snapshot = bloodline.core.domain.ResponseSnapshot {
+        id: "health_2026-12-29T12-00-00Z",
+        request_id: "health",
+        name: "Health Check - 200 OK",
+        status_code: 200,
+        status_text: "OK",
+        duration_ms: 42,
+        headers: [
+            bloodline.core.domain.Header { name: "content-type", value: "application/json; charset=utf-8", enabled: true },
+            bloodline.core.domain.Header { name: "x-request-id", value: "req_01jgv0demohealth", enabled: true },
+        ],
+        body: "{\n  \"status\": \"ok\",\n  \"service\": \"demo-api\",\n  \"version\": \"1.0.0\"\n}",
+        timestamp: "2026-12-29T12:00:00Z",
+    }
+
+    let sample_response = bloodline.core.domain.HttpResponse {
+        status_code: sample_snapshot.status_code,
+        status_text: sample_snapshot.status_text.clone(),
+        duration_ms: sample_snapshot.duration_ms,
+        headers: sample_snapshot.headers.clone(),
+        body: sample_snapshot.body.clone(),
+    }
+
+    AppState {
+        collection,
+        environments: [local, prod],
+        active_env_id: "local",
+        requests: [
+            FolderRequestItem { folder_id: "auth", request: health_req.clone() },
+            FolderRequestItem { folder_id: "auth", request: login_req },
+        ],
+        active_folder_id: "auth",
+        active_request_id: "health",
+        draft_request: health_req,
+        collapsed_folders: Set.new(),
+        last_response: .Some(sample_response),
+        saved_snapshots: [sample_snapshot],
+    }
+}

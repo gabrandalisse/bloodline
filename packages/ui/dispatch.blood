@@ -1,0 +1,449 @@
+/// Port-driven message dispatcher delegating domain & I/O flows to `bloodline.core.application`.
+/// Zero direct HTTP, filesystem, or clock calls live in this module.
+namespace bloodline.ui
+
+priv fn set_banner(mut state: AppState, kind: BannerKind, message: str) {
+    state.status_banner = .Some(StatusBanner { kind, message: message.clone() })
+}
+
+priv fn sync_draft_into_list(mut state: AppState) {
+    for i in 0..state.requests.len() {
+        if state.requests[i].folder_id == state.active_folder_id
+            && state.requests[i].request.id == state.active_request_id
+        {
+            state.requests[i] = FolderRequestItem {
+                folder_id: state.active_folder_id.clone(),
+                request: state.draft_request.clone(),
+            }
+            return
+        }
+    }
+}
+
+priv fn toggle_folder(mut state: AppState, folder_id: str) {
+    if state.collapsed_folders.contains(folder_id) {
+        let _ = state.collapsed_folders.remove(folder_id)
+    } else {
+        let _ = state.collapsed_folders.insert(folder_id.clone())
+    }
+}
+
+priv fn select_request(mut state: AppState, folder_id: str, request_id: str) {
+    let .Some(found) = find_request(state, folder_id, request_id) else {
+        set_banner(mut state, .Error, "Request not found: $folder_id/$request_id")
+        return
+    }
+    sync_draft_into_list(mut state)
+    state.active_folder_id = folder_id.clone()
+    state.active_request_id = request_id.clone()
+    state.draft_request = found
+    state.selected_snapshot_id = .None
+    state.method_dropdown_open = false
+}
+
+priv fn dispatch_send_request(mut state: AppState)
+    needs { bloodline.core.application.HttpClient }
+{
+    let .Some(env) = active_environment(state) else {
+        set_banner(mut state, .Error, "No active environment selected.")
+        return
+    }
+    let response = bloodline.core.application.send_request(state.draft_request, env) catch {
+        bloodline.core.domain.InterpolationError.MissingVariable { variable, field } => {
+            set_banner(mut state, .Error, "Missing variable '{{$variable}}' in $field.")
+            return
+        },
+        bloodline.core.domain.InterpolationError.EmptyPlaceholder { field, offset } => {
+            set_banner(mut state, .Error, "Empty variable placeholder in $field at byte $offset.")
+            return
+        },
+        bloodline.core.domain.InterpolationError.UnclosedPlaceholder { field, offset } => {
+            set_banner(mut state, .Error, "Unclosed variable placeholder in $field at byte $offset.")
+            return
+        },
+        bloodline.core.domain.ValidationError.EmptyField { field } => {
+            set_banner(mut state, .Error, "Required field '$field' cannot be empty.")
+            return
+        },
+        bloodline.core.domain.ValidationError.InvalidIdentifier { field, value } => {
+            set_banner(mut state, .Error, "Invalid identifier '$value' in $field.")
+            return
+        },
+        bloodline.core.domain.ValidationError.InvalidVariableName { name } => {
+            set_banner(mut state, .Error, "Invalid environment variable name '$name'.")
+            return
+        },
+        bloodline.core.domain.ValidationError.InvalidSemver { value } => {
+            set_banner(mut state, .Error, "Invalid version '$value'.")
+            return
+        },
+        bloodline.core.domain.ValidationError.InvalidStatusCode { code } => {
+            set_banner(mut state, .Error, "Invalid HTTP status code $code.")
+            return
+        },
+        bloodline.core.domain.ValidationError.EmptyHeaderName { index } => {
+            set_banner(mut state, .Error, "Header #${index + 1} is missing a name.")
+            return
+        },
+        bloodline.core.domain.ValidationError.DuplicateItem { field, value } => {
+            set_banner(mut state, .Error, "Duplicate entry '$value' in $field.")
+            return
+        },
+        bloodline.core.domain.ValidationError.BodyContentNotAllowed => {
+            set_banner(mut state, .Error, "Body content is not allowed when body mode is None.")
+            return
+        },
+        bloodline.core.application.HttpError.CorsBlocked { url } => {
+            set_banner(mut state, .Warning, "CORS blocked browser fetch to $url. Use the native desktop app for unrestricted requests.")
+            return
+        },
+        bloodline.core.application.HttpError.Timeout { timeout_ms } => {
+            set_banner(mut state, .Error, "Request timed out after ${timeout_ms}ms.")
+            return
+        },
+        bloodline.core.application.HttpError.TransportFailed { message } => {
+            set_banner(mut state, .Error, "HTTP transport error: $message")
+            return
+        },
+    }
+    state.last_response = .Some(response)
+    state.selected_snapshot_id = .None
+    state.response_tab = .Body
+    state.status_banner = .None
+}
+
+priv fn dispatch_save_snapshot(mut state: AppState)
+    needs {
+        bloodline.core.application.Clock,
+        bloodline.core.application.IdGenerator,
+        bloodline.core.application.CollectionStore,
+    }
+{
+    let .Some(response) = state.last_response else {
+        set_banner(mut state, .Warning, "Send a request before saving a snapshot.")
+        return
+    }
+    let snap_name = "${state.draft_request.name} - ${response.status_code} ${response.status_text}"
+    let saved = bloodline.core.application.save_snapshot(
+        state.collection.id,
+        state.active_folder_id,
+        state.active_request_id,
+        snap_name,
+        response,
+    ) catch {
+        bloodline.core.domain.ValidationError.EmptyField { field } => {
+            set_banner(mut state, .Error, "Failed to save snapshot: empty field '$field'.")
+            return
+        },
+        bloodline.core.domain.ValidationError.InvalidIdentifier { field, value } => {
+            set_banner(mut state, .Error, "Failed to save snapshot: invalid '$value' in $field.")
+            return
+        },
+        bloodline.core.domain.ValidationError.InvalidStatusCode { code } => {
+            set_banner(mut state, .Error, "Failed to save snapshot: invalid status code $code.")
+            return
+        },
+        bloodline.core.domain.ValidationError.EmptyHeaderName { index } => {
+            set_banner(mut state, .Error, "Failed to save snapshot: empty header #${index + 1}.")
+            return
+        },
+        bloodline.core.domain.ValidationError.InvalidVariableName { .. }
+        | bloodline.core.domain.ValidationError.InvalidSemver { .. }
+        | bloodline.core.domain.ValidationError.DuplicateItem { .. }
+        | bloodline.core.domain.ValidationError.BodyContentNotAllowed => {
+            set_banner(mut state, .Error, "Failed to save snapshot: validation error.")
+            return
+        },
+        bloodline.core.application.StorageError.NotFound { entity, id } => {
+            set_banner(mut state, .Error, "Failed to save snapshot: $entity '$id' not found.")
+            return
+        },
+        bloodline.core.application.StorageError.InvalidFormat { path, detail } => {
+            set_banner(mut state, .Error, "Failed to save snapshot: invalid format in $path ($detail).")
+            return
+        },
+        bloodline.core.application.StorageError.WriteFailed { path, detail } => {
+            set_banner(mut state, .Error, "Failed to save snapshot: write failed for $path ($detail).")
+            return
+        },
+    }
+    state.selected_snapshot_id = .Some(saved.id.clone())
+    state.saved_snapshots.push(saved)
+    state.response_tab = .Saved
+    set_banner(mut state, .Info, "Snapshot saved.")
+}
+
+priv fn store_environment_in_state(mut state: AppState, env: bloodline.core.domain.Environment) {
+    for i in 0..state.environments.len() {
+        if state.environments[i].id == env.id {
+            state.environments[i] = clone_environment(env)
+            return
+        }
+    }
+    state.environments.push(clone_environment(env))
+}
+
+priv fn dispatch_switch_environment(mut state: AppState, env_id: str)
+    needs { bloodline.core.application.CollectionStore }
+{
+    state.env_dropdown_open = false
+    let env = bloodline.core.application.switch_environment(state.collection.id, env_id) catch {
+        bloodline.core.domain.ValidationError.EmptyField { field } => {
+            set_banner(mut state, .Error, "Failed to switch environment: empty field '$field'.")
+            return
+        },
+        bloodline.core.domain.ValidationError.InvalidIdentifier { field, value } => {
+            set_banner(mut state, .Error, "Failed to switch environment: invalid '$value' in $field.")
+            return
+        },
+        bloodline.core.domain.ValidationError.InvalidVariableName { name } => {
+            set_banner(mut state, .Error, "Failed to switch environment: invalid variable '$name'.")
+            return
+        },
+        bloodline.core.domain.ValidationError.InvalidSemver { .. }
+        | bloodline.core.domain.ValidationError.InvalidStatusCode { .. }
+        | bloodline.core.domain.ValidationError.EmptyHeaderName { .. }
+        | bloodline.core.domain.ValidationError.DuplicateItem { .. }
+        | bloodline.core.domain.ValidationError.BodyContentNotAllowed => {
+            set_banner(mut state, .Error, "Failed to switch environment '$env_id': validation error.")
+            return
+        },
+        bloodline.core.application.StorageError.NotFound { entity, id } => {
+            set_banner(mut state, .Error, "Failed to switch environment: $entity '$id' not found.")
+            return
+        },
+        bloodline.core.application.StorageError.InvalidFormat { path, detail } => {
+            set_banner(mut state, .Error, "Failed to switch environment: invalid format in $path ($detail).")
+            return
+        },
+        bloodline.core.application.StorageError.WriteFailed { path, detail } => {
+            set_banner(mut state, .Error, "Failed to switch environment: write failed for $path ($detail).")
+            return
+        },
+    }
+    state.active_env_id = env.id.clone()
+    store_environment_in_state(mut state, env)
+    state.status_banner = .None
+}
+
+priv fn persist_active_environment(mut state: AppState, env: bloodline.core.domain.Environment)
+    needs { bloodline.core.application.CollectionStore }
+{
+    let validated = bloodline.core.domain.validate_environment(env) catch {
+        err => {
+            set_banner(mut state, .Error, "Invalid environment variable: $err")
+            return
+        },
+    }
+    let _ = validated
+    bloodline.core.application.CollectionStore.save_environment(state.collection.id, env) catch {
+        err => {
+            set_banner(mut state, .Error, "Failed to persist environment: $err")
+            return
+        },
+    }
+    store_environment_in_state(mut state, env)
+    state.status_banner = .None
+}
+
+priv fn dispatch_upsert_env_var(mut state: AppState)
+    needs { bloodline.core.application.CollectionStore }
+{
+    let key = state.new_var_key.trim()
+    if key.is_empty() {
+        set_banner(mut state, .Warning, "Variable name cannot be empty.")
+        return
+    }
+    let .Some(env) = active_environment(state) else {
+        set_banner(mut state, .Error, "No active environment selected.")
+        return
+    }
+    env.variables.insert(key, state.new_var_value.clone())
+    persist_active_environment(mut state, env)
+    if state.status_banner is .None {
+        state.new_var_key = ""
+        state.new_var_value = ""
+    }
+}
+
+priv fn dispatch_remove_env_var(mut state: AppState, key: str)
+    needs { bloodline.core.application.CollectionStore }
+{
+    let .Some(env) = active_environment(state) else {
+        return
+    }
+    let _ = env.variables.remove(key)
+    persist_active_environment(mut state, env)
+}
+
+priv fn dispatch_new_collection(mut state: AppState)
+    needs { bloodline.core.application.CollectionStore }
+{
+    let next_id = "collection-${state.collection.folders.len() + 1}"
+    let new_col = bloodline.core.domain.Collection {
+        id: next_id.clone(),
+        name: "New Collection",
+        version: "0.1.0",
+        description: "",
+        folders: [
+            bloodline.core.domain.Folder {
+                id: "general",
+                name: "General",
+                requests: [],
+            },
+        ],
+    }
+    bloodline.core.domain.validate_collection(new_col) catch {
+        err => {
+            set_banner(mut state, .Error, "Invalid collection: $err")
+            return
+        },
+    }
+    bloodline.core.application.CollectionStore.save_collection(new_col) catch {
+        err => {
+            set_banner(mut state, .Error, "Failed to save collection: $err")
+            return
+        },
+    }
+    state.collection = new_col
+    state.requests = []
+    state.active_folder_id = "general"
+    state.active_request_id = ""
+    set_banner(mut state, .Info, "Created collection '$next_id'.")
+}
+
+priv fn dispatch_new_request(mut state: AppState, folder_id: str)
+    needs { bloodline.core.application.CollectionStore }
+{
+    let seq = state.requests.len() + 1
+    let req_id = "request-$seq"
+    let req = bloodline.core.domain.Request {
+        id: req_id.clone(),
+        name: "New Request $seq",
+        method: .Get,
+        url: "{{base_url}}/",
+        headers: [],
+        body: bloodline.core.domain.RequestBody.empty(),
+    }
+    bloodline.core.domain.validate_request(req) catch {
+        err => {
+            set_banner(mut state, .Error, "Invalid request: $err")
+            return
+        },
+    }
+    bloodline.core.application.CollectionStore.save_request(state.collection.id, folder_id, req) catch {
+        err => {
+            set_banner(mut state, .Error, "Failed to save request: $err")
+            return
+        },
+    }
+    for i in 0..state.collection.folders.len() {
+        if state.collection.folders[i].id == folder_id {
+            state.collection.folders[i].requests.push(req_id.clone())
+        }
+    }
+    state.requests.push(FolderRequestItem {
+        folder_id: folder_id.clone(),
+        request: req.clone(),
+    })
+    state.active_folder_id = folder_id.clone()
+    state.active_request_id = req_id
+    state.draft_request = req
+    state.selected_snapshot_id = .None
+}
+
+priv fn remove_header_at(mut state: AppState, index: u64) {
+    let next: Vec<bloodline.core.domain.Header> = []
+    for i in 0..state.draft_request.headers.len() {
+        if i != index {
+            next.push(state.draft_request.headers[i].clone())
+        }
+    }
+    state.draft_request.headers = next
+}
+
+/// Handles a UI message: mutates presentation state directly or delegates domain/I/O work
+/// to `bloodline.core.application` ports.
+pub fn handle_msg(mut state: AppState, move msg: UiMsg)
+    needs {
+        bloodline.core.application.HttpClient,
+        bloodline.core.application.CollectionStore,
+        bloodline.core.application.Clock,
+        bloodline.core.application.IdGenerator,
+    }
+{
+    match move msg {
+        .ToggleFolder { folder_id } => toggle_folder(mut state, folder_id),
+        .SelectRequest { folder_id, request_id } => select_request(mut state, folder_id, request_id),
+        .NewCollection => dispatch_new_collection(mut state),
+        .NewRequest { folder_id } => dispatch_new_request(mut state, folder_id),
+
+        .ToggleEnvMenu => {
+            state.env_dropdown_open = !state.env_dropdown_open
+            state.method_dropdown_open = false
+        },
+        .SelectEnvironment { env_id } => dispatch_switch_environment(mut state, env_id),
+        .OpenVarsModal => {
+            state.vars_modal_open = true
+            state.env_dropdown_open = false
+            state.method_dropdown_open = false
+        },
+        .CloseVarsModal => state.vars_modal_open = false,
+        .SetNewVarKey { value } => state.new_var_key = value,
+        .SetNewVarValue { value } => state.new_var_value = value,
+        .UpsertEnvVar => dispatch_upsert_env_var(mut state),
+        .RemoveEnvVar { key } => dispatch_remove_env_var(mut state, key),
+        .SaveSnapshot => dispatch_save_snapshot(mut state),
+
+        .ToggleMethodMenu => {
+            state.method_dropdown_open = !state.method_dropdown_open
+            state.env_dropdown_open = false
+        },
+        .SetMethod { method } => {
+            state.draft_request.method = method
+            state.method_dropdown_open = false
+            sync_draft_into_list(mut state)
+        },
+        .SetUrl { value } => {
+            state.draft_request.url = value
+            sync_draft_into_list(mut state)
+        },
+        .SelectRequestTab { tab } => state.request_tab = tab,
+        .AddHeader => state.draft_request.headers.push(bloodline.core.domain.Header {
+            name: "",
+            value: "",
+            enabled: true,
+        }),
+        .ToggleHeader { index } => {
+            if index < state.draft_request.headers.len() {
+                state.draft_request.headers[index].enabled = !state.draft_request.headers[index].enabled
+            }
+        },
+        .SetHeaderName { index, value } => {
+            if index < state.draft_request.headers.len() {
+                state.draft_request.headers[index].name = value
+            }
+        },
+        .SetHeaderValue { index, value } => {
+            if index < state.draft_request.headers.len() {
+                state.draft_request.headers[index].value = value
+            }
+        },
+        .RemoveHeader { index } => remove_header_at(mut state, index),
+        .SetBodyMode { mode } => {
+            state.draft_request.body.mode = mode
+            if mode is .None {
+                state.draft_request.body.content = ""
+            }
+        },
+        .SetBodyContent { value } => state.draft_request.body.content = value,
+        .SendRequest => dispatch_send_request(mut state),
+
+        .SelectResponseTab { tab } => state.response_tab = tab,
+        .SelectSnapshot { snapshot_id } => {
+            state.selected_snapshot_id = .Some(snapshot_id)
+            state.response_tab = .Body
+        },
+        .DismissBanner => state.status_banner = .None,
+    }
+}

@@ -1,0 +1,47 @@
+/// Root 3-pane composition connecting sidebar, top bar, status banner, split view, and modals.
+namespace bloodline.ui
+
+priv fn draw_status_banner(banner: StatusBanner, mut v: ui.View<UiMsg>) {
+    let accent = match banner.kind {
+        .Info => color_status_ok(),
+        .Warning => color_status_warn(),
+        .Error => color_status_error(),
+    }
+    let bar_st = v.style(ui.Style {
+        pad: ui.Insets.xy(14.0, 8.0),
+        corners: .Sharp,
+        border_w: BORDER_W,
+        bg: .Some(color_elevated()),
+        border: .Some(accent),
+    })
+    let msg_st = v.style(style_text(font_ui_sm(), accent))
+    let dismiss_st = v.style(style_ghost_button(color_text_muted()))
+
+    v.row("status_banner", ui.Box { h: .Hug, gap: 10.0, align: .Center, style: bar_st }) { mut v =>
+        v.text("msg", banner.message, msg_st)
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        v.button_box("dismiss", "Dismiss", .Hug, .Fixed { pt: 24.0 }, dismiss_st, .DismissBanner)
+    }
+}
+
+/// Pure root presentation function for Bloodline's 3-pane dark-first UI.
+/// Zero `needs`, zero I/O, emits `UiMsg` actions only.
+pub fn draw(state: AppState, mut v: ui.View<UiMsg>) {
+    let root_st = v.style(style_surface_sharp(color_canvas()))
+    v.stack("bloodline_root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.row("shell", ui.Box.fill()) { mut v =>
+            draw_sidebar(state, mut v)
+            v.col("main_pane", ui.Box.fill()) { mut v =>
+                draw_top_bar(state, mut v)
+                if state.status_banner is .Some(banner) {
+                    draw_status_banner(banner, mut v)
+                }
+                v.col("split_view", ui.Box.fill()) { mut v =>
+                    draw_request_builder(state, mut v)
+                    draw_response_viewer(state, mut v)
+                }
+            }
+        }
+        draw_vars_modal(state, mut v)
+    }
+}

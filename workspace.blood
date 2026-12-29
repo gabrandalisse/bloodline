@@ -1,4 +1,4 @@
 /// Bloodline monorepo workspace manifest.
 Workspace {
-    members: ["packages/core"]
+    members: ["packages/core", "packages/ui"]
 }
