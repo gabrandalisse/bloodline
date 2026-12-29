@@ -1,4 +1,9 @@
 /// Bloodline monorepo workspace manifest.
 Workspace {
-    members: ["packages/core", "packages/ui"]
+    members: ["packages/core", "packages/ui", "packages/app"]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }

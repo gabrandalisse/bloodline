@@ -1,0 +1,321 @@
+/// Git-friendly JSON codec matching `schemas/*.schema.json`.
+/// Encodes pretty 2-space JSON and decodes via `std.json.Cursor` with contextual `StorageError`.
+namespace bloodline.app.adapters
+
+priv fn bad_format(path: str, detail: str) -> bloodline.core.application.StorageError {
+    bloodline.core.application.StorageError.InvalidFormat {
+        path: path.clone(),
+        detail: detail.clone(),
+    }
+}
+
+priv fn pretty_or_error(path: str, buf: std.bytes.Bytes) -> str fails { bloodline.core.application.StorageError } {
+    let raw = buf.to_str() catch {
+        std.Malformed { at } => fail bad_format(path, "invalid UTF-8 at byte $at"),
+    }
+    let formatted = std.json.format_pretty(raw) catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "generated invalid JSON at byte $at"),
+    }
+    let out = formatted.clone()
+    out.push("\n")
+    out
+}
+
+priv fn push_json_kv_str(mut out: std.bytes.Bytes, key: str, value: str, first: bool) {
+    if !first { out.push_str(",") }
+    std.json.push_str(mut out, key)
+    out.push_str(":")
+    std.json.push_str(mut out, value)
+}
+
+priv fn push_headers_json(mut out: std.bytes.Bytes, headers: Vec<bloodline.core.domain.Header>, include_enabled: bool) {
+    out.push_str("[")
+    for i in 0..headers.len() {
+        if i > 0 { out.push_str(",") }
+        let h = headers[i]
+        out.push_str("{")
+        push_json_kv_str(mut out, "name", h.name, true)
+        push_json_kv_str(mut out, "value", h.value, false)
+        if include_enabled {
+            out.push_str(",\"enabled\":")
+            out.push_str(if h.enabled { "true" } else { "false" })
+        }
+        out.push_str("}")
+    }
+    out.push_str("]")
+}
+
+priv fn decode_headers_cursor(
+    path: str,
+    cursor: std.json.Cursor,
+) -> Vec<bloodline.core.domain.Header> fails { bloodline.core.application.StorageError } {
+    let out: Vec<bloodline.core.domain.Header> = []
+    let elem_cursor = cursor
+    loop {
+        let next = elem_cursor.next_elem() catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "invalid headers array at byte $at"),
+        }
+        let .Some(item) = next else { break out }
+        let name = item.field("name") catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "missing header.name at byte $at"),
+        }
+        let name_str = name.as_str() catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "header.name must be string at byte $at"),
+        }
+        let val = item.field("value") catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "missing header.value at byte $at"),
+        }
+        let val_str = val.as_str() catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "header.value must be string at byte $at"),
+        }
+        let enabled = item.bool_or("enabled", true) catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "header.enabled must be boolean at byte $at"),
+        }
+        out.push(bloodline.core.domain.Header { name: name_str, value: val_str, enabled })
+    }
+}
+
+priv fn require_str_field(path: str, cursor: std.json.Cursor, key: str) -> str fails { bloodline.core.application.StorageError } {
+    let f = cursor.field(key) catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "missing field '$key' at byte $at"),
+    }
+    f.as_str() catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "field '$key' must be string at byte $at"),
+    }
+}
+
+priv fn require_u64_field(path: str, cursor: std.json.Cursor, key: str) -> u64 fails { bloodline.core.application.StorageError } {
+    let f = cursor.field(key) catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "missing field '$key' at byte $at"),
+    }
+    f.as_u64() catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "field '$key' must be non-negative integer at byte $at"),
+    }
+}
+
+priv fn parse_body_mode(path: str, raw: str) -> bloodline.core.domain.BodyMode fails { bloodline.core.application.StorageError } {
+    match raw {
+        "none" => .None,
+        "json" => .Json,
+        "raw" => .Raw,
+        _ => fail bad_format(path, "unsupported body.mode '$raw'"),
+    }
+}
+
+/// Decodes `bloodline.json` into a `Collection`.
+pub fn decode_collection_json(path: str, raw: str) -> bloodline.core.domain.Collection fails { bloodline.core.application.StorageError } {
+    let root = std.json.Cursor.new(raw)
+    let id = require_str_field(path, root, "id")?
+    let name = require_str_field(path, root, "name")?
+    let version = require_str_field(path, root, "version")?
+    let description = root.str_or("description", "") catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "invalid description at byte $at"),
+    }
+    let folders_cursor = root.field("folders") catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "missing field 'folders' at byte $at"),
+    }
+    let folders: Vec<bloodline.core.domain.Folder> = []
+    loop {
+        let next_folder = folders_cursor.next_elem() catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "invalid folders array at byte $at"),
+        }
+        let .Some(fc) = next_folder else { break }
+        let fid = require_str_field(path, fc, "id")?
+        let fname = require_str_field(path, fc, "name")?
+        let fdesc = fc.str_or("description", "") catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "invalid folder.description at byte $at"),
+        }
+        let reqs: Vec<str> = []
+        let opt_reqs = fc.opt_field("requests") catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "invalid folder.requests at byte $at"),
+        }
+        if opt_reqs is .Some(rc) {
+            let rc_cur = rc
+            loop {
+                let nr = rc_cur.next_elem() catch {
+                    std.json.Bad { at, .. } => fail bad_format(path, "invalid folder.requests element at byte $at"),
+                }
+                let .Some(ri) = nr else { break }
+                let rid = ri.as_str() catch {
+                    std.json.Bad { at, .. } => fail bad_format(path, "folder.requests entry must be string at byte $at"),
+                }
+                reqs.push(rid)
+            }
+        }
+        folders.push(bloodline.core.domain.Folder {
+            id: fid,
+            name: fname,
+            description: fdesc,
+            requests: reqs,
+        })
+    }
+    bloodline.core.domain.Collection { id, name, version, description, folders }
+}
+
+/// Encodes a `Collection` as pretty Git-friendly JSON matching `collection.schema.json`.
+pub fn encode_collection_json(collection: bloodline.core.domain.Collection) -> str fails { bloodline.core.application.StorageError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    push_json_kv_str(mut out, "id", collection.id, true)
+    push_json_kv_str(mut out, "name", collection.name, false)
+    push_json_kv_str(mut out, "version", collection.version, false)
+    if !collection.description.is_empty() {
+        push_json_kv_str(mut out, "description", collection.description, false)
+    }
+    out.push_str(",\"folders\":[")
+    for i in 0..collection.folders.len() {
+        if i > 0 { out.push_str(",") }
+        let f = collection.folders[i]
+        out.push_str("{")
+        push_json_kv_str(mut out, "id", f.id, true)
+        push_json_kv_str(mut out, "name", f.name, false)
+        if !f.description.is_empty() {
+            push_json_kv_str(mut out, "description", f.description, false)
+        }
+        out.push_str(",\"requests\":[")
+        for j in 0..f.requests.len() {
+            if j > 0 { out.push_str(",") }
+            std.json.push_str(mut out, f.requests[j])
+        }
+        out.push_str("]}")
+    }
+    out.push_str("]}")
+    pretty_or_error("bloodline.json", out)?
+}
+
+/// Decodes `environments/<env>.json` into an `Environment`.
+pub fn decode_environment_json(path: str, raw: str) -> bloodline.core.domain.Environment fails { bloodline.core.application.StorageError } {
+    let root = std.json.Cursor.new(raw)
+    let id = require_str_field(path, root, "id")?
+    let name = require_str_field(path, root, "name")?
+    let vars_cursor = root.field("variables") catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "missing field 'variables' at byte $at"),
+    }
+    let env = bloodline.core.domain.Environment.new(id, name)
+    loop {
+        let next_field = vars_cursor.next_field() catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "invalid variables object at byte $at"),
+        }
+        let .Some(entry) = next_field else { break }
+        let key = entry.key_str() catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "invalid variable key at byte $at"),
+        }
+        let val = entry.value.as_str() catch {
+            std.json.Bad { at, .. } => fail bad_format(path, "variable '$key' must be string at byte $at"),
+        }
+        env.variables.insert(key, val)
+    }
+    env
+}
+
+/// Encodes an `Environment` as pretty Git-friendly JSON matching `environment.schema.json`.
+pub fn encode_environment_json(env: bloodline.core.domain.Environment) -> str fails { bloodline.core.application.StorageError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    push_json_kv_str(mut out, "id", env.id, true)
+    push_json_kv_str(mut out, "name", env.name, false)
+    out.push_str(",\"variables\":{")
+    let keys = env.variables.keys_view()
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let v = env.variables.lookup_str(k) ?? ""
+        push_json_kv_str(mut out, k, v, i == 0)
+    }
+    out.push_str("}}")
+    pretty_or_error("environment.json", out)?
+}
+
+/// Decodes `requests/<folder>/<request>.json` into a `Request`.
+pub fn decode_request_json(path: str, raw: str) -> bloodline.core.domain.Request fails { bloodline.core.application.StorageError } {
+    let root = std.json.Cursor.new(raw)
+    let id = require_str_field(path, root, "id")?
+    let name = require_str_field(path, root, "name")?
+    let method_raw = require_str_field(path, root, "method")?
+    let method = bloodline.core.domain.HttpMethod.parse(method_raw) catch {
+        bloodline.core.domain.InvalidMethodError { raw: bad } => fail bad_format(path, "invalid HTTP method '$bad'"),
+    }
+    let url = require_str_field(path, root, "url")?
+    let headers_cursor = root.field("headers") catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "missing field 'headers' at byte $at"),
+    }
+    let headers = decode_headers_cursor(path, headers_cursor)?
+    let body_cursor = root.field("body") catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "missing field 'body' at byte $at"),
+    }
+    let mode_raw = require_str_field(path, body_cursor, "mode")?
+    let mode = parse_body_mode(path, mode_raw)?
+    let content = require_str_field(path, body_cursor, "content")?
+    bloodline.core.domain.Request {
+        id,
+        name,
+        method,
+        url,
+        headers,
+        body: bloodline.core.domain.RequestBody { mode, content },
+    }
+}
+
+/// Encodes a `Request` as pretty Git-friendly JSON matching `request.schema.json`.
+pub fn encode_request_json(request: bloodline.core.domain.Request) -> str fails { bloodline.core.application.StorageError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    push_json_kv_str(mut out, "id", request.id, true)
+    push_json_kv_str(mut out, "name", request.name, false)
+    push_json_kv_str(mut out, "method", bloodline.core.domain.HttpMethod.as_str(request.method), false)
+    push_json_kv_str(mut out, "url", request.url, false)
+    out.push_str(",\"headers\":")
+    push_headers_json(mut out, request.headers, true)
+    out.push_str(",\"body\":{")
+    push_json_kv_str(mut out, "mode", bloodline.core.domain.BodyMode.as_str(request.body.mode), true)
+    push_json_kv_str(mut out, "content", request.body.content, false)
+    out.push_str("}}")
+    pretty_or_error("request.json", out)?
+}
+
+/// Decodes `responses/<folder>/<snapshot>.json` into a `ResponseSnapshot`.
+pub fn decode_snapshot_json(path: str, raw: str) -> bloodline.core.domain.ResponseSnapshot fails { bloodline.core.application.StorageError } {
+    let root = std.json.Cursor.new(raw)
+    let id = require_str_field(path, root, "id")?
+    let request_id = require_str_field(path, root, "requestId")?
+    let name = require_str_field(path, root, "name")?
+    let status_code = require_u64_field(path, root, "statusCode")?
+    let status_text = require_str_field(path, root, "statusText")?
+    let duration_ms = require_u64_field(path, root, "durationMs")?
+    let headers_cursor = root.field("headers") catch {
+        std.json.Bad { at, .. } => fail bad_format(path, "missing field 'headers' at byte $at"),
+    }
+    let headers = decode_headers_cursor(path, headers_cursor)?
+    let body = require_str_field(path, root, "body")?
+    let timestamp = require_str_field(path, root, "timestamp")?
+    bloodline.core.domain.ResponseSnapshot {
+        id,
+        request_id,
+        name,
+        status_code,
+        status_text,
+        duration_ms,
+        headers,
+        body,
+        timestamp,
+    }
+}
+
+/// Encodes a `ResponseSnapshot` as pretty Git-friendly JSON matching `response.schema.json`.
+pub fn encode_snapshot_json(snapshot: bloodline.core.domain.ResponseSnapshot) -> str fails { bloodline.core.application.StorageError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    push_json_kv_str(mut out, "id", snapshot.id, true)
+    push_json_kv_str(mut out, "requestId", snapshot.request_id, false)
+    push_json_kv_str(mut out, "name", snapshot.name, false)
+    out.push_str(",\"statusCode\":")
+    out.push_u64(snapshot.status_code)
+    push_json_kv_str(mut out, "statusText", snapshot.status_text, false)
+    out.push_str(",\"durationMs\":")
+    out.push_u64(snapshot.duration_ms)
+    out.push_str(",\"headers\":")
+    push_headers_json(mut out, snapshot.headers, false)
+    push_json_kv_str(mut out, "body", snapshot.body, false)
+    push_json_kv_str(mut out, "timestamp", snapshot.timestamp, false)
+    out.push_str("}")
+    pretty_or_error("response.json", out)?
+}

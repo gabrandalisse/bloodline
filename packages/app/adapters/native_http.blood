@@ -1,0 +1,126 @@
+/// Native HTTP/1.1 + HTTPS adapter implementing `bloodline.core.application.HttpClient`.
+namespace bloodline.app.adapters
+
+priv fn to_http_method(method: bloodline.core.domain.HttpMethod) -> http.Method {
+    match method {
+        .Get => .Get,
+        .Post => .Post,
+        .Put => .Put,
+        .Delete => .Delete,
+        .Patch => .Patch,
+    }
+}
+
+priv fn to_http_body(body: bloodline.core.domain.RequestBody) -> http.ClientBody {
+    match body.mode {
+        .None => .Empty,
+        .Json => .Json { data: body.content.clone() },
+        .Raw => .Text { data: body.content.clone() },
+    }
+}
+
+priv fn status_reason_phrase(code: u64) -> str {
+    match code {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "",
+    }
+}
+
+priv fn timeout_ms_for_phase(timeout: http.ClientTimeout, phase: http.TimeoutPhase) -> u64 {
+    match phase {
+        .Connect => timeout.connect_ms,
+        .Header => timeout.headers_ms,
+        .Idle => timeout.idle_ms,
+        .Total => timeout.total_ms,
+    }
+}
+
+priv fn map_request_error(err: http.RequestError, timeout: http.ClientTimeout) -> bloodline.core.application.HttpError {
+    match err {
+        .Timeout { phase } => .Timeout { timeout_ms: timeout_ms_for_phase(timeout, phase) },
+        .Dns { host, detail } => .TransportFailed { message: "DNS resolution failed for '$host': $detail" },
+        .Tls { kind, detail } => .TransportFailed { message: "TLS error ($kind): $detail" },
+        .Connect { detail } => .TransportFailed { message: "Connection failed: $detail" },
+        .InvalidUrl { detail } => .TransportFailed { message: "Invalid URL: $detail" },
+        .InvalidHeader { err: h_err } => .TransportFailed { message: "Invalid header: $h_err" },
+        .Insecure => .TransportFailed { message: "Insecure HTTP request blocked by transport policy." },
+        .PrivateAddress { host, addr } => .TransportFailed { message: "Private address blocked for '$host' ($addr)." },
+        .Downgrade { target } => .TransportFailed { message: "Blocked HTTPS downgrade redirect to '$target'." },
+        .BadRedirect { detail } => .TransportFailed { message: "Bad redirect: $detail" },
+        .TooManyRedirects { max } => .TransportFailed { message: "Exceeded maximum redirects ($max)." },
+        .Cancelled => .TransportFailed { message: "Request was cancelled." },
+        .Transport { detail } => .TransportFailed { message: "Transport error: $detail" },
+        .BodyRead { detail } => .TransportFailed { message: "Failed reading response body: $detail" },
+    }
+}
+
+priv fn map_client_headers(raw_headers: http.ClientHeaders) -> Vec<bloodline.core.domain.Header> {
+    let entries = raw_headers.entries()
+    let out: Vec<bloodline.core.domain.Header> = Vec.with_capacity(entries.len())
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        out.push(bloodline.core.domain.Header {
+            name: entry.name.clone(),
+            value: std.text.from_utf8_lossy(entry.value),
+            enabled: true,
+        })
+    }
+    out
+}
+
+/// Executes resolved HTTP/HTTPS requests through `http.Client`, measuring latency in milliseconds.
+pub layer NativeHttpClient: bloodline.core.application.HttpClient needs { http.Client } {
+    fn execute(request: bloodline.core.domain.Request) -> bloodline.core.domain.HttpResponse fails { bloodline.core.application.HttpError } {
+        let headers = http.ClientHeaders.new()
+        for i in 0..request.headers.len() {
+            let h = request.headers[i]
+            if !h.enabled { continue }
+            headers.append(h.name, h.value) catch {
+                err => fail .TransportFailed { message: "Invalid header '${h.name}': $err" },
+            }
+        }
+        let timeout = http.ClientTimeout {}
+        let client_req = http.ClientRequest {
+            method: to_http_method(request.method),
+            url: request.url.clone(),
+            headers,
+            body: to_http_body(request.body),
+            timeout,
+        }
+        let start_ns = std.perf.now_ns()
+        let resp = http.Client.execute(client_req) catch {
+            http.ClientError.Request { kind, .. } => fail map_request_error(kind, timeout),
+            http.ClientError.Response { status, kind, .. } => fail .TransportFailed {
+                message: "HTTP $status response error: $kind",
+            },
+        }
+        let end_ns = std.perf.now_ns()
+        let duration_ms = if end_ns >= start_ns { (end_ns - start_ns) / 1_000_000 } else { 0 }
+        let status_code = resp.status.to_u64()
+        bloodline.core.domain.HttpResponse {
+            status_code,
+            status_text: status_reason_phrase(status_code),
+            duration_ms,
+            headers: map_client_headers(resp.headers),
+            body: std.text.from_utf8_lossy(resp.body),
+        }
+    }
+}

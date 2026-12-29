@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bloodline — HTTP Client</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #0a0a0b;
+        color: #f4f4f5;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+      }
+      #shell {
+        display: flex;
+        flex-direction: column;
+        width: 100vw;
+        height: 100vh;
+      }
+      #surface {
+        position: relative;
+        flex: 1;
+        width: 100%;
+        min-height: 0;
+        overflow: hidden;
+        background: #0a0a0b;
+      }
+      #surface canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      #access {
+        position: absolute;
+        inset: 0;
+      }
+      #host-bar {
+        height: 28px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 12px;
+        background: #111113;
+        border-top: 1px solid #27272a;
+        font-size: 11px;
+        color: #a1a1aa;
+        font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+      }
+      #error {
+        margin: 0;
+        padding: 8px 12px;
+        background: #18181b;
+        border-bottom: 1px solid #f87171;
+        color: #f87171;
+        font-size: 12px;
+        font-family: "JetBrains Mono", ui-monospace, monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="shell">
+      <div id="error" hidden></div>
+      <div id="surface" data-capture-scroll="true">
+        <canvas id="back"></canvas>
+        <canvas id="labels"></canvas>
+        <div id="access"></div>
+      </div>
+      <div id="host-bar">
+        <span id="status">Loading Bloodline Wasm...</span>
+        <span>Blood 0.0.26 · WebAssembly · Dark-First UI</span>
+      </div>
+    </div>
+    <script type="module" src="./host.js"></script>
+  </body>
+</html>

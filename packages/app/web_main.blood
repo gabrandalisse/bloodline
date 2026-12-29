@@ -1,0 +1,410 @@
+/// Freestanding WebAssembly (`wasm32-unknown-unknown`) entrypoint for Bloodline.
+/// Implements the exact `ui.web/js/window.js` zero-import surface ABI so Blood's official
+/// browser host (`host.js` + `render.js` + `editor.js`) renders and drives the full 3-pane UI.
+namespace bloodline.app.web
+
+pub const WEB_DEFAULT_WIDTH: f32 = 1280.0
+pub const WEB_DEFAULT_HEIGHT: f32 = 800.0
+pub const WEB_EVENT_FRAME: u32 = 0
+
+priv struct KvEntry {
+    key: str,
+    value: str,
+}
+
+priv struct WebSessionStoreInner {
+    entries: Vec<KvEntry>,
+}
+
+priv struct WebSessionStore {
+    priv inner: Shared<Mutex<WebSessionStoreInner>>,
+}
+
+priv fn new_session_store() -> WebSessionStore {
+    let data = WebSessionStoreInner { entries: [] }
+    WebSessionStore { inner: Shared.new_mutex<WebSessionStoreInner>(move data) }
+}
+
+priv fn close_session_store(move s: WebSessionStore) {
+    let WebSessionStore { inner } = move s
+    Shared.release_mutex<WebSessionStoreInner>(move inner)
+}
+
+priv layer SessionStorageHost(s: WebSessionStore): bloodline.app.adapters.BrowserStorageHost {
+    fn get_item(key: str) -> Option<str> {
+        Shared.with_mutex<WebSessionStoreInner, Option<str>>(s.inner, { mut st: WebSessionStoreInner =>
+            for i in 0..st.entries.len() {
+                if st.entries[i].key == key {
+                    return .Some(st.entries[i].value.clone())
+                }
+            }
+            .None
+        })
+    }
+    fn set_item(key: str, value: str) -> bool {
+        Shared.with_mutex<WebSessionStoreInner, bool>(s.inner, { mut st: WebSessionStoreInner =>
+            for i in 0..st.entries.len() {
+                if st.entries[i].key == key {
+                    st.entries[i] = KvEntry { key: key.clone(), value: value.clone() }
+                    return true
+                }
+            }
+            st.entries.push(KvEntry { key: key.clone(), value: value.clone() })
+            true
+        })
+    }
+    fn remove_item(key: str) {
+        Shared.with_mutex<WebSessionStoreInner, ()>(s.inner, { mut st: WebSessionStoreInner =>
+            let kept: Vec<KvEntry> = []
+            for i in 0..st.entries.len() {
+                if st.entries[i].key != key {
+                    kept.push(st.entries[i].clone())
+                }
+            }
+            st.entries = kept
+        })
+    }
+    fn list_keys(prefix: str) -> Vec<str> {
+        Shared.with_mutex<WebSessionStoreInner, Vec<str>>(s.inner, { mut st: WebSessionStoreInner =>
+            let out: Vec<str> = []
+            for i in 0..st.entries.len() {
+                if st.entries[i].key.starts_with(prefix) {
+                    out.push(st.entries[i].key.clone())
+                }
+            }
+            out
+        })
+    }
+}
+
+priv layer SessionClockHost: bloodline.app.adapters.BrowserClockHost {
+    fn now_iso_utc() -> str { "2026-12-29T15:00:00Z" }
+}
+
+/// Zero-import Wasm fetch host returning explicit simulated demo responses (or CORS warning for
+/// non-demo external origins) so the entire `send_request` pipeline runs interactively in browser.
+priv layer SessionFetchHost: bloodline.app.adapters.BrowserFetchHost {
+    fn fetch(
+        method: str,
+        url: str,
+        _headers: Vec<bloodline.core.domain.Header>,
+        body: str,
+        has_body: bool,
+    ) -> bloodline.app.adapters.WebFetchOutcome {
+        if url.ends_with("/health") {
+            return bloodline.app.adapters.WebFetchOutcome {
+                ok: true,
+                cors_blocked: false,
+                timed_out: false,
+                status_code: 200,
+                status_text: "OK",
+                duration_ms: 18,
+                headers: [
+                    bloodline.core.domain.Header { name: "content-type", value: "application/json; charset=utf-8", enabled: true },
+                    bloodline.core.domain.Header { name: "x-bloodline-runtime", value: "wasm32-sandbox", enabled: true },
+                ],
+                body: "{\"status\":\"ok\",\"service\":\"demo-api\",\"method\":\"$method\",\"url\":\"$url\"}",
+            }
+        }
+        if url.ends_with("/auth/login") {
+            let echo_len = if has_body { body.len() } else { 0 }
+            return bloodline.app.adapters.WebFetchOutcome {
+                ok: true,
+                cors_blocked: false,
+                timed_out: false,
+                status_code: 200,
+                status_text: "OK",
+                duration_ms: 27,
+                headers: [
+                    bloodline.core.domain.Header { name: "content-type", value: "application/json; charset=utf-8", enabled: true },
+                    bloodline.core.domain.Header { name: "x-bloodline-runtime", value: "wasm32-sandbox", enabled: true },
+                ],
+                body: "{\"authenticated\":true,\"token\":\"demo_jwt_wasm_preview\",\"bodyBytes\":$echo_len}",
+            }
+        }
+        bloodline.app.adapters.WebFetchOutcome {
+            ok: false,
+            cors_blocked: true,
+            timed_out: false,
+            error_message: "CORS blocked cross-origin browser fetch to $url.",
+        }
+    }
+}
+
+priv fn seed_demo_store(store: WebSessionStore) {
+    let demo = bloodline.ui.demo_preview_state()
+    provide {
+        SessionStorageHost(store),
+        bloodline.app.adapters.WebCollectionStore,
+    } {
+        let _ = bloodline.core.application.CollectionStore.save_collection(demo.collection) catch {
+            bloodline.core.application.StorageError.NotFound { .. }
+            | bloodline.core.application.StorageError.InvalidFormat { .. }
+            | bloodline.core.application.StorageError.WriteFailed { .. } => (),
+        }
+        for i in 0..demo.environments.len() {
+            let _ = bloodline.core.application.CollectionStore.save_environment(demo.collection.id, demo.environments[i]) catch {
+                bloodline.core.application.StorageError.NotFound { .. }
+                | bloodline.core.application.StorageError.InvalidFormat { .. }
+                | bloodline.core.application.StorageError.WriteFailed { .. } => (),
+            }
+        }
+        for i in 0..demo.requests.len() {
+            let item = demo.requests[i]
+            let _ = bloodline.core.application.CollectionStore.save_request(demo.collection.id, item.folder_id, item.request) catch {
+                bloodline.core.application.StorageError.NotFound { .. }
+                | bloodline.core.application.StorageError.InvalidFormat { .. }
+                | bloodline.core.application.StorageError.WriteFailed { .. } => (),
+            }
+        }
+    }
+}
+
+/// Owned browser surface, app state, and in-memory Wasm store held behind a `std.hot` handle.
+pub struct WebAppSession {
+    pub surface: ui.web.Surface<bloodline.ui.UiMsg>,
+    pub state: bloodline.ui.AppState,
+    pub store: WebSessionStore,
+    pub last_header: ui.web.FrameHeader,
+}
+
+priv fn dispatch_web_msg(
+    store: WebSessionStore,
+    mut state: bloodline.ui.AppState,
+    move msg: bloodline.ui.UiMsg,
+    move cmds: ui.Cmds<bloodline.ui.UiMsg>,
+) -> ui.Cmds<bloodline.ui.UiMsg> {
+    provide {
+        SessionFetchHost,
+        SessionStorageHost(store),
+        SessionClockHost,
+        bloodline.app.adapters.WebHttpClient,
+        bloodline.app.adapters.WebCollectionStore,
+        bloodline.app.adapters.WebClock,
+        bloodline.app.adapters.WebIdGenerator,
+    } {
+        bloodline.ui.handle_msg(mut state, move msg)
+    }
+    cmds
+}
+
+/// Initializes a `ui.web.Surface` seeded with `examples/demo-api/` data and steps frame 0.
+pub fn open_web_session(width: f32, height: f32, reduced_motion: bool) -> WebAppSession {
+    let surface = ui.web.Surface.open<bloodline.ui.UiMsg>(width, height, reduced_motion)
+    let state = bloodline.ui.demo_preview_state()
+    let store = new_session_store()
+    seed_demo_store(store)
+    let header = surface.step_with(
+        mut state,
+        0,
+        WEB_EVENT_FRAME,
+        0,
+        0,
+        0,
+        bloodline.ui.draw,
+        { mut s, move msg, move cmds =>
+            dispatch_web_msg(store, mut s, move msg, move cmds)
+        },
+    )
+    WebAppSession { surface, state, store, last_header: header }
+}
+
+priv fn drop_session(move session: WebAppSession) {
+    let WebAppSession { surface, state, store, last_header } = move session
+    let _ = surface
+    let _ = state
+    let _ = last_header
+    close_session_store(move store)
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: u32) -> u64 {
+    let session = open_web_session(width, height, reduced != 0)
+    match std.hot.try_box_new<WebAppSession>(move session) {
+        .Ok(handle) => handle,
+        .Err(rejected) => {
+            drop_session(move rejected)
+            0
+        },
+    }
+}
+
+priv fn put_back_session(handle: u64, move session: WebAppSession) {
+    match std.hot.try_box_put<WebAppSession>(handle, move session) {
+        .Some(rejected) => drop_session(move rejected),
+        .None => (),
+    }
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) {
+    match std.hot.try_box_take<WebAppSession>(handle) {
+        .Some(session) => drop_session(move session),
+        .None => (),
+    }
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64,
+    now_ns: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    mut out_header: [u32],
+) -> u32 {
+    let res = std.hot.try_with_box_mut<WebAppSession, ui.web.FrameHeader>(handle, { mut session: WebAppSession =>
+        let store = session.store
+        let header = session.surface.step_with(
+            mut session.state,
+            now_ns,
+            kind,
+            mods,
+            a,
+            b,
+            bloodline.ui.draw,
+            { mut s, move msg, move cmds =>
+                dispatch_web_msg(store, mut s, move msg, move cmds)
+            },
+        )
+        session.last_header = header.clone()
+        header
+    })
+    let .Some(header) = res else { return 0 }
+    ui.web.write_header(header, mut out_header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64,
+    id: u64,
+    now_ns: u64,
+    basis: u64,
+    command: u32,
+    anchor: u32,
+    caret: u32,
+    data: [u8],
+) -> u32 {
+    let res = std.hot.try_with_box_mut<WebAppSession, bool>(handle, { mut session: WebAppSession =>
+        let store = session.store
+        session.surface.edit_with(
+            mut session.state,
+            id,
+            now_ns,
+            basis,
+            command,
+            anchor,
+            caret,
+            data,
+            bloodline.ui.draw,
+            { mut s, move msg, move cmds =>
+                dispatch_web_msg(store, mut s, move msg, move cmds)
+            },
+        )
+    })
+    if res ?? false { 1 } else { 0 }
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_quads(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_tris(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_icons(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_runs(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_glyphs(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_strokes(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_images(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_clips(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_text(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_controls(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_names(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(session) = std.hot.try_box_take<WebAppSession>(handle) else { return 0 }
+    let n = session.surface.copy_surfaces(mut out)
+    put_back_session(handle, move session)
+    n
+}
+
+/// Freestanding Wasm smoke entrypoint for `blood build --target wasm32-unknown-unknown`.
+pub fn main() -> u8 {
+    let session = open_web_session(WEB_DEFAULT_WIDTH, WEB_DEFAULT_HEIGHT, false)
+    close_session_store(move session.store)
+    if session.last_header.quads > 0 || session.last_header.runs > 0 { 0 } else { 1 }
+}

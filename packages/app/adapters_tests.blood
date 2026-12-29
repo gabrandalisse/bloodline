@@ -1,0 +1,132 @@
+/// Adapter tests covering JSON codecs, filesystem storage, clock/ID generation, and demo-api bootstrap.
+namespace bloodline.app.tests
+
+test "bootstraps real examples/demo-api collection from disk" {
+    provide {
+        std.sys.Host,
+        bloodline.app.adapters.FsCollectionStore("examples"),
+    } {
+        let state = bloodline.app.bootstrap_state("examples", "demo-api")
+        assert state.collection.id == "demo-api"
+        assert state.collection.name == "Demo API"
+        assert state.collection.folders.len() == 1
+        assert state.collection.folders[0].id == "auth"
+        assert state.environments.len() == 2
+        assert state.requests.len() == 2
+        assert state.active_request_id == "health"
+        assert state.saved_snapshots.len() == 1
+        assert state.saved_snapshots[0].id == "health_2026-12-29T12-00-00Z"
+        assert state.saved_snapshots[0].status_code == 200
+        assert state.saved_snapshots[0].duration_ms == 42
+        assert state.status_banner is .None
+    }
+}
+
+test "round-trips collection, environment, request, and snapshot through MemFs" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Clock.Fixed,
+        bloodline.app.adapters.FsCollectionStore("/mem"),
+        bloodline.app.adapters.NativeClock,
+        bloodline.app.adapters.NativeIdGenerator,
+    } {
+        let col = bloodline.core.domain.Collection {
+            id: "mem-api",
+            name: "Mem API",
+            version: "0.1.0",
+            description: "In-memory test collection",
+            folders: [
+                bloodline.core.domain.Folder {
+                    id: "users",
+                    name: "Users",
+                    requests: ["list-users"],
+                },
+            ],
+        }
+        bloodline.core.application.CollectionStore.save_collection(col)?
+        let loaded_col = bloodline.core.application.load_collection("mem-api")?
+        assert loaded_col == col
+
+        let env = bloodline.core.domain.Environment.new("local", "Local")
+        env.variables.insert("base_url", "http://127.0.0.1:4000")
+        bloodline.core.application.CollectionStore.save_environment("mem-api", env)?
+        let loaded_env = bloodline.core.application.switch_environment("mem-api", "local")?
+        assert loaded_env == env
+
+        let req = bloodline.core.domain.Request {
+            id: "list-users",
+            name: "List Users",
+            method: .Get,
+            url: "{{base_url}}/users",
+            headers: [
+                bloodline.core.domain.Header { name: "Accept", value: "application/json", enabled: true },
+            ],
+            body: bloodline.core.domain.RequestBody.empty(),
+        }
+        bloodline.core.application.CollectionStore.save_request("mem-api", "users", req)?
+        let loaded_req = bloodline.core.application.CollectionStore.load_request("mem-api", "users", "list-users")?
+        assert loaded_req == req
+
+        let resp = bloodline.core.domain.HttpResponse {
+            status_code: 200,
+            status_text: "OK",
+            duration_ms: 17,
+            headers: [
+                bloodline.core.domain.Header { name: "content-type", value: "application/json", enabled: true },
+            ],
+            body: "[{\"id\":1}]",
+        }
+        let saved = bloodline.core.application.save_snapshot("mem-api", "users", "list-users", "200 OK", resp)?
+        let listed = bloodline.core.application.CollectionStore.list_snapshots("mem-api", "users", "list-users")?
+        assert listed.len() == 1
+        assert listed[0] == saved
+    }
+}
+
+test "decodes malformed JSON as StorageError.InvalidFormat and missing file as NotFound" {
+    let bad = bloodline.app.adapters.decode_request_json("bad.json", "{not valid json") catch {
+        bloodline.core.application.StorageError.InvalidFormat { path, .. } => {
+            assert path == "bad.json"
+            bloodline.core.domain.Request {
+                id: "err",
+                name: "err",
+                method: .Get,
+                url: "http://invalid",
+                headers: [],
+                body: bloodline.core.domain.RequestBody.empty(),
+            }
+        },
+        _ => ?,
+    }
+    assert bad.id == "err"
+
+    provide {
+        std.sys.MemFs,
+        bloodline.app.adapters.FsCollectionStore("/empty"),
+    } {
+        let missing = bloodline.core.application.CollectionStore.load_collection("nope") catch {
+            bloodline.core.application.StorageError.NotFound { entity, id } => {
+                assert entity == "collection" && id == "nope"
+                bloodline.core.domain.Collection { id: "missing", name: "", version: "0.0.0", folders: [] }
+            },
+            _ => ?,
+        }
+        assert missing.id == "missing"
+    }
+}
+
+test "NativeClock formats RFC 3339 UTC and NativeIdGenerator creates unique IDs" {
+    provide {
+        std.sys.Clock.Fixed,
+        bloodline.app.adapters.NativeClock,
+        bloodline.app.adapters.NativeIdGenerator,
+    } {
+        let ts = bloodline.core.application.Clock.now_iso_utc()
+        assert ts.contains("T") && ts.ends_with("Z")
+        let id1 = bloodline.core.application.IdGenerator.next_snapshot_id("health", ts)
+        let id2 = bloodline.core.application.IdGenerator.next_snapshot_id("health", ts)
+        assert id1.starts_with("health_")
+        assert !id1.contains(":")
+        assert id1 != id2
+    }
+}

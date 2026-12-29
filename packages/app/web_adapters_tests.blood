@@ -1,0 +1,283 @@
+/// Unit tests for Web (Wasm) adapters: browser fetch, CORS warning banner,
+/// localStorage persistence, quota/not-found errors, and schema-matched JSON import/export.
+namespace bloodline.app.tests
+
+priv struct MockFetchInner {
+    last_method: str,
+    last_url: str,
+    outcome: bloodline.app.adapters.WebFetchOutcome,
+}
+
+priv struct MockFetchState {
+    priv inner: Shared<Mutex<MockFetchInner>>,
+}
+
+priv fn new_mock_fetch(outcome: bloodline.app.adapters.WebFetchOutcome) -> MockFetchState {
+    let data = MockFetchInner {
+        last_method: "",
+        last_url: "",
+        outcome: outcome.clone(),
+    }
+    MockFetchState { inner: Shared.new_mutex<MockFetchInner>(move data) }
+}
+
+priv fn close_mock_fetch(move s: MockFetchState) {
+    let MockFetchState { inner } = move s
+    Shared.release_mutex<MockFetchInner>(move inner)
+}
+
+priv layer MockBrowserFetch(s: MockFetchState): bloodline.app.adapters.BrowserFetchHost {
+    fn fetch(
+        method: str,
+        url: str,
+        _headers: Vec<bloodline.core.domain.Header>,
+        _body: str,
+        _has_body: bool,
+    ) -> bloodline.app.adapters.WebFetchOutcome {
+        Shared.with_mutex<MockFetchInner, bloodline.app.adapters.WebFetchOutcome>(
+            s.inner,
+            { mut st: MockFetchInner =>
+                st.last_method = method.clone()
+                st.last_url = url.clone()
+                st.outcome.clone()
+            },
+        )
+    }
+}
+
+priv struct KvEntry {
+    key: str,
+    value: str,
+}
+
+priv struct MockBrowserStorageInner {
+    entries: Vec<KvEntry>,
+    fail_writes: bool,
+}
+
+priv struct MockBrowserStorageState {
+    priv inner: Shared<Mutex<MockBrowserStorageInner>>,
+}
+
+priv fn new_mock_browser_storage(fail_writes: bool) -> MockBrowserStorageState {
+    let data = MockBrowserStorageInner { entries: [], fail_writes }
+    MockBrowserStorageState { inner: Shared.new_mutex<MockBrowserStorageInner>(move data) }
+}
+
+priv fn close_mock_browser_storage(move s: MockBrowserStorageState) {
+    let MockBrowserStorageState { inner } = move s
+    Shared.release_mutex<MockBrowserStorageInner>(move inner)
+}
+
+priv fn clear_mock_browser_storage(s: MockBrowserStorageState) {
+    Shared.with_mutex<MockBrowserStorageInner, ()>(s.inner, { mut st: MockBrowserStorageInner =>
+        st.entries = []
+    })
+}
+
+priv layer MockBrowserStorage(s: MockBrowserStorageState): bloodline.app.adapters.BrowserStorageHost {
+    fn get_item(key: str) -> Option<str> {
+        Shared.with_mutex<MockBrowserStorageInner, Option<str>>(s.inner, { mut st: MockBrowserStorageInner =>
+            for i in 0..st.entries.len() {
+                if st.entries[i].key == key {
+                    return .Some(st.entries[i].value.clone())
+                }
+            }
+            .None
+        })
+    }
+    fn set_item(key: str, value: str) -> bool {
+        Shared.with_mutex<MockBrowserStorageInner, bool>(s.inner, { mut st: MockBrowserStorageInner =>
+            if st.fail_writes { return false }
+            for i in 0..st.entries.len() {
+                if st.entries[i].key == key {
+                    st.entries[i] = KvEntry { key: key.clone(), value: value.clone() }
+                    return true
+                }
+            }
+            st.entries.push(KvEntry { key: key.clone(), value: value.clone() })
+            true
+        })
+    }
+    fn remove_item(key: str) {
+        Shared.with_mutex<MockBrowserStorageInner, ()>(s.inner, { mut st: MockBrowserStorageInner =>
+            let kept: Vec<KvEntry> = []
+            for i in 0..st.entries.len() {
+                if st.entries[i].key != key {
+                    kept.push(st.entries[i].clone())
+                }
+            }
+            st.entries = kept
+        })
+    }
+    fn list_keys(prefix: str) -> Vec<str> {
+        Shared.with_mutex<MockBrowserStorageInner, Vec<str>>(s.inner, { mut st: MockBrowserStorageInner =>
+            let out: Vec<str> = []
+            for i in 0..st.entries.len() {
+                if st.entries[i].key.starts_with(prefix) {
+                    out.push(st.entries[i].key.clone())
+                }
+            }
+            out
+        })
+    }
+}
+
+priv layer MockBrowserClock: bloodline.app.adapters.BrowserClockHost {
+    fn now_iso_utc() -> str { "2026-12-29T14:40:00Z" }
+}
+
+test "WebHttpClient executes requests, reports latency, and surfaces CORS as non-blocking warning banner" {
+    let ok_outcome = bloodline.app.adapters.WebFetchOutcome {
+        ok: true,
+        cors_blocked: false,
+        timed_out: false,
+        status_code: 200,
+        status_text: "OK",
+        duration_ms: 37,
+        headers: [
+            bloodline.core.domain.Header { name: "content-type", value: "application/json", enabled: true },
+        ],
+        body: "{\"status\":\"ok\"}",
+    }
+    let ok_fetch = new_mock_fetch(ok_outcome)
+    defer close_mock_fetch(move ok_fetch)
+    let store = new_mock_browser_storage(false)
+    defer close_mock_browser_storage(move store)
+
+    let state = bloodline.ui.demo_preview_state()
+    provide {
+        MockBrowserFetch(ok_fetch),
+        MockBrowserStorage(store),
+        MockBrowserClock,
+        bloodline.app.adapters.WebHttpClient,
+        bloodline.app.adapters.WebCollectionStore,
+        bloodline.app.adapters.WebClock,
+        bloodline.app.adapters.WebIdGenerator,
+    } {
+        bloodline.ui.handle_msg(mut state, .SendRequest)
+        assert state.last_response is .Some(resp) && resp.status_code == 200 && resp.duration_ms == 37
+        assert state.status_banner is .None
+    }
+
+    let cors_outcome = bloodline.app.adapters.WebFetchOutcome {
+        ok: false,
+        cors_blocked: true,
+        timed_out: false,
+        error_message: "Failed to fetch",
+    }
+    let cors_fetch = new_mock_fetch(cors_outcome)
+    defer close_mock_fetch(move cors_fetch)
+    let cors_state = bloodline.ui.demo_preview_state()
+    provide {
+        MockBrowserFetch(cors_fetch),
+        MockBrowserStorage(store),
+        MockBrowserClock,
+        bloodline.app.adapters.WebHttpClient,
+        bloodline.app.adapters.WebCollectionStore,
+        bloodline.app.adapters.WebClock,
+        bloodline.app.adapters.WebIdGenerator,
+    } {
+        bloodline.ui.handle_msg(mut cors_state, .SendRequest)
+        assert cors_state.status_banner is .Some(banner)
+            && banner.kind == .Warning
+            && banner.message.contains("CORS")
+    }
+}
+
+test "WebHttpClient JSON bridge encodes request and decodes CORS outcome" {
+    let req = bloodline.core.domain.Request {
+        id: "health",
+        name: "Health Check",
+        method: .Get,
+        url: "https://api.example.com/health",
+        headers: [
+            bloodline.core.domain.Header { name: "Accept", value: "application/json", enabled: true },
+        ],
+        body: bloodline.core.domain.RequestBody.empty(),
+    }
+    let wire = bloodline.app.adapters.encode_fetch_request_json(req)?
+    assert wire.contains("\"method\":\"GET\"") && wire.contains("\"hasBody\":false")
+
+    let decoded = bloodline.app.adapters.decode_fetch_outcome_json(
+        "{\"ok\":false,\"corsBlocked\":true,\"timedOut\":false,\"durationMs\":15,\"errorMessage\":\"TypeError: Failed to fetch\"}",
+    )?
+    assert !decoded.ok && decoded.cors_blocked && decoded.duration_ms == 15
+}
+
+test "WebCollectionStore persists entities, reports quota errors, and round-trips JSON export/import" {
+    let store = new_mock_browser_storage(false)
+    defer close_mock_browser_storage(move store)
+
+    let col = bloodline.core.domain.Collection {
+        id: "web-api",
+        name: "Web API",
+        version: "0.1.0",
+        description: "Browser stored collection",
+        folders: [
+            bloodline.core.domain.Folder {
+                id: "auth",
+                name: "Auth",
+                requests: ["health"],
+            },
+        ],
+    }
+    let env = bloodline.core.domain.Environment.new("local", "Local")
+    env.variables.insert("base_url", "http://localhost:8080")
+    let req = bloodline.core.domain.Request {
+        id: "health",
+        name: "Health",
+        method: .Get,
+        url: "{{base_url}}/health",
+        headers: [],
+        body: bloodline.core.domain.RequestBody.empty(),
+    }
+    let resp = bloodline.core.domain.HttpResponse {
+        status_code: 200,
+        status_text: "OK",
+        duration_ms: 21,
+        headers: [],
+        body: "{\"ok\":true}",
+    }
+
+    provide {
+        MockBrowserStorage(store),
+        MockBrowserClock,
+        bloodline.app.adapters.WebCollectionStore,
+        bloodline.app.adapters.WebClock,
+        bloodline.app.adapters.WebIdGenerator,
+    } {
+        bloodline.core.application.CollectionStore.save_collection(col)?
+        bloodline.core.application.CollectionStore.save_environment("web-api", env)?
+        bloodline.core.application.CollectionStore.save_request("web-api", "auth", req)?
+        let saved_snap = bloodline.core.application.save_snapshot("web-api", "auth", "health", "200 OK", resp)?
+
+        let bundle = bloodline.app.adapters.export_collection_bundle_json("web-api")?
+        assert bundle.contains("\"requestId\": \"health\"")
+        assert bundle.contains("\"statusCode\": 200")
+
+        clear_mock_browser_storage(store)
+        let imported = bloodline.app.adapters.import_collection_bundle_json(bundle)?
+        assert imported == col
+        assert bloodline.core.application.switch_environment("web-api", "local")? == env
+        assert bloodline.core.application.CollectionStore.load_request("web-api", "auth", "health")? == req
+        let snaps = bloodline.core.application.CollectionStore.list_snapshots("web-api", "auth", "health")?
+        assert snaps.len() == 1 && snaps[0] == saved_snap
+    }
+
+    let full_store = new_mock_browser_storage(true)
+    defer close_mock_browser_storage(move full_store)
+    provide {
+        MockBrowserStorage(full_store),
+        bloodline.app.adapters.WebCollectionStore,
+    } {
+        let write_err = bloodline.core.application.CollectionStore.save_collection(col) catch {
+            bloodline.core.application.StorageError.WriteFailed { detail, .. } => {
+                assert detail.contains("quota")
+                ()
+            },
+            _ => ?,
+        }
+        assert write_err == ()
+    }
+}

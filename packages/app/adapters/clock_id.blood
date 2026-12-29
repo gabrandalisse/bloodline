@@ -1,0 +1,18 @@
+/// Native wall-clock UTC timestamp and unique snapshot ID adapters.
+namespace bloodline.app.adapters
+
+/// Provides UTC ISO 8601 (RFC 3339) timestamps from `std.sys.Clock`.
+pub layer NativeClock: bloodline.core.application.Clock needs { std.sys.Clock } {
+    fn now_iso_utc() -> str {
+        std.time.format_rfc3339(std.sys.Clock.wall())
+    }
+}
+
+/// Generates filename-safe unique snapshot IDs matching `<request>_<timestamp>-<seq>`.
+pub layer NativeIdGenerator: bloodline.core.application.IdGenerator {
+    fn next_snapshot_id(request_id: str, timestamp_iso: str) -> str {
+        let safe_ts = timestamp_iso.replace(":", "-")
+        let seq = std.sync.next_unique_id()
+        "${request_id}_${safe_ts}_${seq}"
+    }
+}

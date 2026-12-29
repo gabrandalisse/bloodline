@@ -1,0 +1,305 @@
+/// Browser storage `CollectionStore` adapter with schema-matched JSON import/export,
+/// plus browser clock and Wasm-safe ID generator adapters.
+namespace bloodline.app.adapters
+
+pub const WEB_KEY_COLLECTION_PREFIX: str = "bloodline:collection:"
+pub const WEB_KEY_ENV_PREFIX: str = "bloodline:env:"
+pub const WEB_KEY_REQ_PREFIX: str = "bloodline:req:"
+pub const WEB_KEY_SNAP_PREFIX: str = "bloodline:snap:"
+
+priv fn web_collection_key(collection_id: str) -> str { "${WEB_KEY_COLLECTION_PREFIX}${collection_id}" }
+priv fn web_env_prefix(collection_id: str) -> str { "${WEB_KEY_ENV_PREFIX}${collection_id}:" }
+priv fn web_env_key(collection_id: str, env_id: str) -> str { "${WEB_KEY_ENV_PREFIX}${collection_id}:${env_id}" }
+priv fn web_request_key(collection_id: str, folder_id: str, request_id: str) -> str {
+    "${WEB_KEY_REQ_PREFIX}${collection_id}:${folder_id}:${request_id}"
+}
+priv fn web_snapshot_prefix(collection_id: str, folder_id: str) -> str {
+    "${WEB_KEY_SNAP_PREFIX}${collection_id}:${folder_id}:"
+}
+priv fn web_snapshot_key(collection_id: str, folder_id: str, snapshot_id: str) -> str {
+    "${WEB_KEY_SNAP_PREFIX}${collection_id}:${folder_id}:${snapshot_id}"
+}
+
+/// Host port backed by browser `localStorage` (or an in-memory map in tests).
+pub service BrowserStorageHost {
+    fn get_item(key: str) -> Option<str>
+    fn set_item(key: str, value: str) -> bool
+    fn remove_item(key: str)
+    fn list_keys(prefix: str) -> Vec<str>
+}
+
+/// Host port returning browser UTC ISO-8601 timestamps (`new Date().toISOString()`).
+pub service BrowserClockHost {
+    fn now_iso_utc() -> str
+}
+
+/// Browser clock adapter implementing `bloodline.core.application.Clock`.
+pub layer WebClock: bloodline.core.application.Clock needs { BrowserClockHost } {
+    fn now_iso_utc() -> str { BrowserClockHost.now_iso_utc() }
+}
+
+/// Wasm-safe snapshot ID generator using monotonic process sequence numbers.
+pub layer WebIdGenerator: bloodline.core.application.IdGenerator {
+    fn next_snapshot_id(request_id: str, timestamp_iso: str) -> str {
+        let safe_ts = timestamp_iso.replace(":", "-")
+        let seq = std.sync.next_unique_id()
+        "${request_id}_${safe_ts}_${seq}"
+    }
+}
+
+priv fn web_write(key: str, value: str) needs { BrowserStorageHost } fails { bloodline.core.application.StorageError } {
+    if !BrowserStorageHost.set_item(key, value) {
+        fail .WriteFailed {
+            path: key.clone(),
+            detail: "Browser storage write failed (storage quota may be exceeded).",
+        }
+    }
+}
+
+/// Lists all environment IDs saved under `collection_id` in browser storage.
+pub fn web_list_environment_ids(collection_id: str) -> Vec<str> needs { BrowserStorageHost } {
+    let prefix = web_env_prefix(collection_id)
+    let keys = BrowserStorageHost.list_keys(prefix)
+    let ids: Vec<str> = []
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if key.starts_with(prefix) && key.len() > prefix.len() {
+            ids.push(key[prefix.len()..key.len()].clone())
+        }
+    }
+    ids.sort()
+    ids
+}
+
+/// Browser `localStorage`-backed `CollectionStore` reusing `json_codec.blood` for schema fidelity.
+pub layer WebCollectionStore: bloodline.core.application.CollectionStore needs { BrowserStorageHost } {
+    fn load_collection(collection_id: str) -> bloodline.core.domain.Collection fails { bloodline.core.application.StorageError } {
+        let key = web_collection_key(collection_id)
+        let .Some(raw) = BrowserStorageHost.get_item(key) else {
+            fail .NotFound { entity: "collection", id: collection_id.clone() }
+        }
+        decode_collection_json(key, raw)?
+    }
+    fn save_collection(collection: bloodline.core.domain.Collection) fails { bloodline.core.application.StorageError } {
+        let key = web_collection_key(collection.id)
+        let encoded = encode_collection_json(collection)?
+        web_write(key, encoded)?
+    }
+    fn load_environment(collection_id: str, env_id: str) -> bloodline.core.domain.Environment fails { bloodline.core.application.StorageError } {
+        let key = web_env_key(collection_id, env_id)
+        let .Some(raw) = BrowserStorageHost.get_item(key) else {
+            fail .NotFound { entity: "environment", id: env_id.clone() }
+        }
+        decode_environment_json(key, raw)?
+    }
+    fn save_environment(collection_id: str, env: bloodline.core.domain.Environment) fails { bloodline.core.application.StorageError } {
+        let key = web_env_key(collection_id, env.id)
+        let encoded = encode_environment_json(env)?
+        web_write(key, encoded)?
+    }
+    fn load_request(collection_id: str, folder_id: str, request_id: str) -> bloodline.core.domain.Request fails { bloodline.core.application.StorageError } {
+        let key = web_request_key(collection_id, folder_id, request_id)
+        let .Some(raw) = BrowserStorageHost.get_item(key) else {
+            fail .NotFound { entity: "request", id: request_id.clone() }
+        }
+        decode_request_json(key, raw)?
+    }
+    fn save_request(collection_id: str, folder_id: str, request: bloodline.core.domain.Request) fails { bloodline.core.application.StorageError } {
+        let key = web_request_key(collection_id, folder_id, request.id)
+        let encoded = encode_request_json(request)?
+        web_write(key, encoded)?
+    }
+    fn save_snapshot(collection_id: str, folder_id: str, snapshot: bloodline.core.domain.ResponseSnapshot) fails { bloodline.core.application.StorageError } {
+        let key = web_snapshot_key(collection_id, folder_id, snapshot.id)
+        let encoded = encode_snapshot_json(snapshot)?
+        web_write(key, encoded)?
+    }
+    fn list_snapshots(collection_id: str, folder_id: str, request_id: str) -> Vec<bloodline.core.domain.ResponseSnapshot> fails { bloodline.core.application.StorageError } {
+        let prefix = web_snapshot_prefix(collection_id, folder_id)
+        let keys = BrowserStorageHost.list_keys(prefix)
+        let out: Vec<bloodline.core.domain.ResponseSnapshot> = []
+        for i in 0..keys.len() {
+            let key = keys[i]
+            let .Some(raw) = BrowserStorageHost.get_item(key) else { continue }
+            let snap = decode_snapshot_json(key, raw)?
+            if snap.request_id == request_id {
+                out.push(snap)
+            }
+        }
+        out
+    }
+}
+
+/// Exports a full collection bundle as pretty JSON whose nested objects match `schemas/*.schema.json`.
+pub fn export_collection_bundle_json(
+    collection_id: str,
+) -> str needs { bloodline.core.application.CollectionStore, BrowserStorageHost } fails { bloodline.core.application.StorageError } {
+    let collection = bloodline.core.application.CollectionStore.load_collection(collection_id)?
+    let col_json = encode_collection_json(collection)?
+    let env_ids = web_list_environment_ids(collection_id)
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"collection\":")
+    out.push_str(col_json)
+    out.push_str(",\"environments\":[")
+    for i in 0..env_ids.len() {
+        if i > 0 { out.push_str(",") }
+        let env = bloodline.core.application.CollectionStore.load_environment(collection_id, env_ids[i])?
+        out.push_str(encode_environment_json(env)?)
+    }
+    out.push_str("],\"requests\":[")
+    let req_emitted: u64 = 0
+    for f_ix in 0..collection.folders.len() {
+        let folder = collection.folders[f_ix]
+        for r_ix in 0..folder.requests.len() {
+            let req = bloodline.core.application.CollectionStore.load_request(collection_id, folder.id, folder.requests[r_ix])?
+            if req_emitted > 0 { out.push_str(",") }
+            out.push_str("{\"folderId\":")
+            std.json.push_str(mut out, folder.id)
+            out.push_str(",\"request\":")
+            out.push_str(encode_request_json(req)?)
+            out.push_str("}")
+            req_emitted += 1
+        }
+    }
+    out.push_str("],\"snapshots\":[")
+    let snap_emitted: u64 = 0
+    for f_ix in 0..collection.folders.len() {
+        let folder = collection.folders[f_ix]
+        for r_ix in 0..folder.requests.len() {
+            let snaps = bloodline.core.application.CollectionStore.list_snapshots(collection_id, folder.id, folder.requests[r_ix])?
+            for s_ix in 0..snaps.len() {
+                if snap_emitted > 0 { out.push_str(",") }
+                out.push_str("{\"folderId\":")
+                std.json.push_str(mut out, folder.id)
+                out.push_str(",\"snapshot\":")
+                out.push_str(encode_snapshot_json(snaps[s_ix])?)
+                out.push_str("}")
+                snap_emitted += 1
+            }
+        }
+    }
+    out.push_str("]}")
+    let raw = out.to_str() catch {
+        std.Malformed { at } => fail .InvalidFormat {
+            path: "export-bundle.json",
+            detail: "invalid UTF-8 at byte $at",
+        },
+    }
+    let formatted = std.json.format_pretty(raw) catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat {
+            path: "export-bundle.json",
+            detail: "generated invalid JSON at byte $at",
+        },
+    }
+    let result = formatted.clone()
+    result.push("\n")
+    result
+}
+
+/// Validates and imports a collection bundle JSON string into `CollectionStore`.
+pub fn import_collection_bundle_json(
+    raw: str,
+) -> bloodline.core.domain.Collection needs { bloodline.core.application.CollectionStore } fails { bloodline.core.domain.ValidationError, bloodline.core.application.StorageError } {
+    let root = std.json.Cursor.new(raw)
+    let col_cursor = root.field("collection") catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "missing 'collection' at byte $at" },
+    }
+    let col_bytes = col_cursor.raw() catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid 'collection' at byte $at" },
+    }
+    let col_str = std.text.from_utf8_slice(col_bytes) catch {
+        std.Malformed { at } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid UTF-8 at byte $at" },
+    }
+    let collection = decode_collection_json("import-bundle.json#collection", col_str)?
+    bloodline.core.domain.validate_collection(collection)?
+    bloodline.core.application.CollectionStore.save_collection(collection)?
+
+    let opt_envs = root.opt_field("environments") catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid 'environments' at byte $at" },
+    }
+    if opt_envs is .Some(envs_c) {
+        let envs_cur = envs_c
+        loop {
+            let next_env = envs_cur.next_elem() catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid environment entry at byte $at" },
+            }
+            let .Some(ec) = next_env else { break }
+            let eb = ec.raw() catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid environment raw bytes at byte $at" },
+            }
+            let es = std.text.from_utf8_slice(eb) catch {
+                std.Malformed { at } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid UTF-8 at byte $at" },
+            }
+            let env = decode_environment_json("import-bundle.json#environments", es)?
+            bloodline.core.domain.validate_environment(env)?
+            bloodline.core.application.CollectionStore.save_environment(collection.id, env)?
+        }
+    }
+
+    let opt_reqs = root.opt_field("requests") catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid 'requests' at byte $at" },
+    }
+    if opt_reqs is .Some(reqs_c) {
+        let reqs_cur = reqs_c
+        loop {
+            let next_req = reqs_cur.next_elem() catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid request entry at byte $at" },
+            }
+            let .Some(rc) = next_req else { break }
+            let fid_c = rc.field("folderId") catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "missing request folderId at byte $at" },
+            }
+            let folder_id = fid_c.as_str() catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid folderId at byte $at" },
+            }
+            bloodline.core.domain.validate_identifier("folderId", folder_id)?
+            let inner_c = rc.field("request") catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "missing 'request' at byte $at" },
+            }
+            let rb = inner_c.raw() catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid request raw bytes at byte $at" },
+            }
+            let rs = std.text.from_utf8_slice(rb) catch {
+                std.Malformed { at } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid UTF-8 at byte $at" },
+            }
+            let req = decode_request_json("import-bundle.json#requests", rs)?
+            bloodline.core.domain.validate_request(req)?
+            bloodline.core.application.CollectionStore.save_request(collection.id, folder_id, req)?
+        }
+    }
+
+    let opt_snaps = root.opt_field("snapshots") catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid 'snapshots' at byte $at" },
+    }
+    if opt_snaps is .Some(snaps_c) {
+        let snaps_cur = snaps_c
+        loop {
+            let next_snap = snaps_cur.next_elem() catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid snapshot entry at byte $at" },
+            }
+            let .Some(sc) = next_snap else { break }
+            let fid_c = sc.field("folderId") catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "missing snapshot folderId at byte $at" },
+            }
+            let folder_id = fid_c.as_str() catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid snapshot folderId at byte $at" },
+            }
+            bloodline.core.domain.validate_identifier("folderId", folder_id)?
+            let inner_c = sc.field("snapshot") catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "missing 'snapshot' at byte $at" },
+            }
+            let sb = inner_c.raw() catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid snapshot raw bytes at byte $at" },
+            }
+            let ss = std.text.from_utf8_slice(sb) catch {
+                std.Malformed { at } => fail .InvalidFormat { path: "import-bundle.json", detail: "invalid UTF-8 at byte $at" },
+            }
+            let snap = decode_snapshot_json("import-bundle.json#snapshots", ss)?
+            bloodline.core.domain.validate_snapshot(snap)?
+            bloodline.core.application.CollectionStore.save_snapshot(collection.id, folder_id, snap)?
+        }
+    }
+
+    collection
+}

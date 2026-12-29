@@ -1,0 +1,190 @@
+/// Browser `fetch` HTTP adapter implementing `bloodline.core.application.HttpClient`.
+/// Detects CORS restrictions and maps them to `HttpError.CorsBlocked` so the UI renders
+/// a clear, non-blocking warning banner.
+namespace bloodline.app.adapters
+
+/// Structured result returned by a browser `fetch()` bridge.
+@derive(std.Eq, std.Show)
+pub struct WebFetchOutcome {
+    pub ok: bool,
+    pub cors_blocked: bool,
+    pub timed_out: bool,
+    pub timeout_ms: u64 = 0,
+    pub status_code: u64 = 0,
+    pub status_text: str = "",
+    pub duration_ms: u64 = 0,
+    pub headers: Vec<bloodline.core.domain.Header> = [],
+    pub body: str = "",
+    pub error_message: str = "",
+}
+
+/// Host port implemented by the browser JS `fetch` bridge (or mock layers in tests).
+pub service BrowserFetchHost {
+    fn fetch(
+        method: str,
+        url: str,
+        headers: Vec<bloodline.core.domain.Header>,
+        body: str,
+        has_body: bool,
+    ) -> WebFetchOutcome
+}
+
+priv fn fallback_status_text(code: u64) -> str {
+    match code {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "",
+    }
+}
+
+/// Browser-compatible `HttpClient` adapter delegating execution to `BrowserFetchHost`.
+pub layer WebHttpClient: bloodline.core.application.HttpClient needs { BrowserFetchHost } {
+    fn execute(request: bloodline.core.domain.Request) -> bloodline.core.domain.HttpResponse fails { bloodline.core.application.HttpError } {
+        let enabled_headers: Vec<bloodline.core.domain.Header> = []
+        for i in 0..request.headers.len() {
+            if request.headers[i].enabled {
+                enabled_headers.push(request.headers[i].clone())
+            }
+        }
+        let has_body = !(request.body.mode is .None)
+        let body_text = if has_body { request.body.content.clone() } else { "" }
+        let method_str = bloodline.core.domain.HttpMethod.as_str(request.method)
+        let outcome = BrowserFetchHost.fetch(method_str, request.url, enabled_headers, body_text, has_body)
+        if outcome.cors_blocked {
+            fail .CorsBlocked { url: request.url.clone() }
+        }
+        if outcome.timed_out {
+            fail .Timeout { timeout_ms: outcome.timeout_ms }
+        }
+        if !outcome.ok {
+            let msg = if outcome.error_message.is_empty() {
+                "Browser fetch failed for '${request.url}'."
+            } else {
+                outcome.error_message.clone()
+            }
+            fail .TransportFailed { message: msg }
+        }
+        let status_text = if outcome.status_text.is_empty() {
+            fallback_status_text(outcome.status_code)
+        } else {
+            outcome.status_text.clone()
+        }
+        bloodline.core.domain.HttpResponse {
+            status_code: outcome.status_code,
+            status_text,
+            duration_ms: outcome.duration_ms,
+            headers: outcome.headers,
+            body: outcome.body,
+        }
+    }
+}
+
+/// Encodes an outbound `Request` into a JSON command payload for the JS `fetch()` bridge.
+pub fn encode_fetch_request_json(request: bloodline.core.domain.Request) -> str fails { bloodline.core.application.StorageError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"method\":")
+    std.json.push_str(mut out, bloodline.core.domain.HttpMethod.as_str(request.method))
+    out.push_str(",\"url\":")
+    std.json.push_str(mut out, request.url)
+    out.push_str(",\"headers\":[")
+    let emitted: u64 = 0
+    for i in 0..request.headers.len() {
+        let h = request.headers[i]
+        if !h.enabled { continue }
+        if emitted > 0 { out.push_str(",") }
+        out.push_str("{\"name\":")
+        std.json.push_str(mut out, h.name)
+        out.push_str(",\"value\":")
+        std.json.push_str(mut out, h.value)
+        out.push_str("}")
+        emitted += 1
+    }
+    out.push_str("],\"hasBody\":")
+    out.push_str(if request.body.mode is .None { "false" } else { "true" })
+    out.push_str(",\"body\":")
+    std.json.push_str(mut out, request.body.content)
+    out.push_str("}")
+    out.to_str() catch {
+        std.Malformed { at } => fail .InvalidFormat {
+            path: "web-fetch-request",
+            detail: "invalid UTF-8 at byte $at",
+        },
+    }
+}
+
+/// Decodes a JSON response payload returned by the JS `fetch()` bridge into `WebFetchOutcome`.
+pub fn decode_fetch_outcome_json(raw: str) -> WebFetchOutcome fails { bloodline.core.application.StorageError } {
+    let root = std.json.Cursor.new(raw)
+    let ok = root.bool_or("ok", false) catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid ok at byte $at" },
+    }
+    let cors_blocked = root.bool_or("corsBlocked", false) catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid corsBlocked at byte $at" },
+    }
+    let timed_out = root.bool_or("timedOut", false) catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid timedOut at byte $at" },
+    }
+    let timeout_ms = root.u64_or("timeoutMs", 0) catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid timeoutMs at byte $at" },
+    }
+    let status_code = root.u64_or("statusCode", 0) catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid statusCode at byte $at" },
+    }
+    let status_text = root.str_or("statusText", "") catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid statusText at byte $at" },
+    }
+    let duration_ms = root.u64_or("durationMs", 0) catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid durationMs at byte $at" },
+    }
+    let body = root.str_or("body", "") catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid body at byte $at" },
+    }
+    let error_message = root.str_or("errorMessage", "") catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid errorMessage at byte $at" },
+    }
+    let headers: Vec<bloodline.core.domain.Header> = []
+    let opt_headers = root.opt_field("headers") catch {
+        std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid headers at byte $at" },
+    }
+    if opt_headers is .Some(hc) {
+        let hc_cur = hc
+        loop {
+            let next_h = hc_cur.next_elem() catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid header element at byte $at" },
+            }
+            let .Some(item) = next_h else { break }
+            let h_name = item.str_or("name", "") catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid header.name at byte $at" },
+            }
+            let h_val = item.str_or("value", "") catch {
+                std.json.Bad { at, .. } => fail .InvalidFormat { path: "web-fetch-outcome", detail: "invalid header.value at byte $at" },
+            }
+            if !h_name.is_empty() {
+                headers.push(bloodline.core.domain.Header { name: h_name, value: h_val, enabled: true })
+            }
+        }
+    }
+    WebFetchOutcome {
+        ok,
+        cors_blocked,
+        timed_out,
+        timeout_ms,
+        status_code,
+        status_text,
+        duration_ms,
+        headers,
+        body,
+        error_message,
+    }
+}

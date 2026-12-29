@@ -1,0 +1,142 @@
+/// Local filesystem `CollectionStore` adapter storing plain Git-friendly JSON files.
+namespace bloodline.app.adapters
+
+priv fn collection_root(base_dir: str, collection_id: str) -> str needs { std.sys.Fs } {
+    let direct = std.path.join(base_dir, "bloodline.json")
+    let direct_exists = std.sys.Fs.exists(direct) catch {
+        std.sys.IoError { .. } => false,
+    }
+    if direct_exists { base_dir.clone() }
+    else { std.path.join(base_dir, collection_id) }
+}
+
+priv fn read_json_file(path: str, entity: str, id: str) -> str needs { std.sys.Fs } fails { bloodline.core.application.StorageError } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound {
+                fail .NotFound { entity: entity.clone(), id: id.clone() }
+            }
+            fail .InvalidFormat { path: path.clone(), detail: "failed to read file: $kind" }
+        },
+        std.Malformed { at } => fail .InvalidFormat {
+            path: path.clone(),
+            detail: "invalid UTF-8 at byte $at",
+        },
+    }
+}
+
+priv fn write_json_file(path: str, content: str) needs { std.sys.Fs } fails { bloodline.core.application.StorageError } {
+    let parent_res = try std.path.parent(path)
+    if parent_res is .Ok(dir) && !dir.is_empty() {
+        std.sys.Fs.make_dir_all(dir) catch {
+            std.sys.IoError { kind, .. } => fail .WriteFailed {
+                path: dir,
+                detail: "failed to create directory: $kind",
+            },
+        }
+    }
+    std.sys.write_text(path, content) catch {
+        std.sys.IoError { kind, .. } => fail .WriteFailed {
+            path: path.clone(),
+            detail: "failed to write file: $kind",
+        },
+    }
+}
+
+/// Discovers environment IDs by listing `environments/*.json` under the resolved collection root.
+pub fn list_environment_ids(base_dir: str, collection_id: str) -> Vec<str> needs { std.sys.Fs } {
+    let env_dir = std.path.join(collection_root(base_dir, collection_id), "environments")
+    let entries = std.sys.Fs.list(env_dir) catch {
+        std.sys.IoError { .. } => return [],
+    }
+    let ids: Vec<str> = []
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if name.ends_with(".json") && name.len() > 5 {
+            ids.push(name[0..name.len() - 5].clone())
+        }
+    }
+    ids.sort()
+    ids
+}
+
+/// Extracts the final path component from a local folder path.
+pub fn path_leaf_name(path: str) -> str {
+    let normalized = std.path.normalize(path)
+    let parts = normalized.split("/")
+    if parts.len() == 0 { return "demo-api" }
+    let last = parts[parts.len() - 1]
+    if last.is_empty() { "demo-api" } else { last.clone() }
+}
+
+/// Reads and writes plain JSON collection files matching `schemas/*.schema.json`.
+pub layer FsCollectionStore(base_dir: str): bloodline.core.application.CollectionStore needs { std.sys.Fs } {
+    fn load_collection(collection_id: str) -> bloodline.core.domain.Collection fails { bloodline.core.application.StorageError } {
+        let root = collection_root(base_dir, collection_id)
+        let path = std.path.join(root, "bloodline.json")
+        let raw = read_json_file(path, "collection", collection_id)?
+        decode_collection_json(path, raw)?
+    }
+    fn save_collection(collection: bloodline.core.domain.Collection) fails { bloodline.core.application.StorageError } {
+        let root = collection_root(base_dir, collection.id)
+        let path = std.path.join(root, "bloodline.json")
+        let encoded = encode_collection_json(collection)?
+        write_json_file(path, encoded)?
+    }
+    fn load_environment(collection_id: str, env_id: str) -> bloodline.core.domain.Environment fails { bloodline.core.application.StorageError } {
+        let root = collection_root(base_dir, collection_id)
+        let path = std.path.join(std.path.join(root, "environments"), "${env_id}.json")
+        let raw = read_json_file(path, "environment", env_id)?
+        decode_environment_json(path, raw)?
+    }
+    fn save_environment(collection_id: str, env: bloodline.core.domain.Environment) fails { bloodline.core.application.StorageError } {
+        let root = collection_root(base_dir, collection_id)
+        let path = std.path.join(std.path.join(root, "environments"), "${env.id}.json")
+        let encoded = encode_environment_json(env)?
+        write_json_file(path, encoded)?
+    }
+    fn load_request(collection_id: str, folder_id: str, request_id: str) -> bloodline.core.domain.Request fails { bloodline.core.application.StorageError } {
+        let root = collection_root(base_dir, collection_id)
+        let path = std.path.join(std.path.join(std.path.join(root, "requests"), folder_id), "${request_id}.json")
+        let raw = read_json_file(path, "request", request_id)?
+        decode_request_json(path, raw)?
+    }
+    fn save_request(collection_id: str, folder_id: str, request: bloodline.core.domain.Request) fails { bloodline.core.application.StorageError } {
+        let root = collection_root(base_dir, collection_id)
+        let path = std.path.join(std.path.join(std.path.join(root, "requests"), folder_id), "${request.id}.json")
+        let encoded = encode_request_json(request)?
+        write_json_file(path, encoded)?
+    }
+    fn save_snapshot(collection_id: str, folder_id: str, snapshot: bloodline.core.domain.ResponseSnapshot) fails { bloodline.core.application.StorageError } {
+        let root = collection_root(base_dir, collection_id)
+        let path = std.path.join(std.path.join(std.path.join(root, "responses"), folder_id), "${snapshot.id}.json")
+        let encoded = encode_snapshot_json(snapshot)?
+        write_json_file(path, encoded)?
+    }
+    fn list_snapshots(collection_id: str, folder_id: str, request_id: str) -> Vec<bloodline.core.domain.ResponseSnapshot> fails { bloodline.core.application.StorageError } {
+        let root = collection_root(base_dir, collection_id)
+        let dir = std.path.join(std.path.join(root, "responses"), folder_id)
+        let exists = std.sys.Fs.exists(dir) catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !exists { return [] }
+        let entries = std.sys.Fs.list(dir) catch {
+            std.sys.IoError { kind, .. } => fail .InvalidFormat {
+                path: dir,
+                detail: "failed to list snapshots: $kind",
+            },
+        }
+        let out: Vec<bloodline.core.domain.ResponseSnapshot> = []
+        for i in 0..entries.len() {
+            let name = entries[i].name
+            if !name.ends_with(".json") { continue }
+            let path = std.path.join(dir, name)
+            let raw = read_json_file(path, "snapshot", name)?
+            let snap = decode_snapshot_json(path, raw)?
+            if snap.request_id == request_id {
+                out.push(snap)
+            }
+        }
+        out
+    }
+}
